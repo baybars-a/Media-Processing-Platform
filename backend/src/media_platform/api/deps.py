@@ -3,7 +3,6 @@ the service layer. Routers depend on these, never on globals."""
 
 from collections.abc import Iterator
 from datetime import timedelta
-from functools import lru_cache
 from typing import Annotated
 
 from fastapi import Depends
@@ -18,7 +17,7 @@ from media_platform.services.auth_service import AuthService
 from media_platform.services.exceptions import InvalidCredentialsError
 from media_platform.services.job_service import JobService
 from media_platform.services.upload_service import UploadService
-from media_platform.storage.object_storage import ObjectStorage
+from media_platform.storage.object_storage import ObjectStorage, get_object_storage
 from media_platform.worker.celery_app import celery_app
 from media_platform.worker.queueing import CeleryTaskQueue
 
@@ -41,11 +40,6 @@ def get_db() -> Iterator[Session]:
 
 
 DbDep = Annotated[Session, Depends(get_db)]
-
-
-@lru_cache
-def get_object_storage() -> ObjectStorage:
-    return ObjectStorage(get_settings())
 
 
 StorageDep = Annotated[ObjectStorage, Depends(get_object_storage)]

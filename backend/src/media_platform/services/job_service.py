@@ -10,14 +10,16 @@ the Milestone 5 reconciliation sweep re-enqueues them. The worker tolerates
 the inverse (message without a committed row) by ack-and-drop.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from media_platform.db.base import utcnow
-from media_platform.models.enums import JobStatus, TaskName, TaskStatus, VideoStatus
+from media_platform.models.asset import Asset
+from media_platform.models.enums import AssetKind, JobStatus, TaskName, TaskStatus, VideoStatus
 from media_platform.models.job import Job
 from media_platform.models.task import Task
 from media_platform.models.video import Video
@@ -25,10 +27,23 @@ from media_platform.services import pipeline
 from media_platform.services.exceptions import InvalidStateError, NotFoundError
 from media_platform.services.pipeline import TaskDispatch
 from media_platform.services.state_machine import (
+    TERMINAL_TASK_STATUSES,
     derive_job_status,
     job_is_settled,
     transition_task,
 )
+
+
+@dataclass(frozen=True)
+class AssetOutput:
+    """A task's produced artifact, already uploaded to its deterministic
+    storage key; recorded in the same transaction as the task's SUCCEEDED
+    transition so an asset row never exists without its completed task."""
+
+    kind: AssetKind
+    storage_key: str
+    size_bytes: int
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -67,21 +82,61 @@ class JobService:
     # -- worker-side transitions ------------------------------------------------
 
     def start_task(self, task_row_id: UUID) -> Task | None:
-        """QUEUED -> RUNNING. Returns None when the row does not exist (message
-        for a transaction that never committed): ack and drop, don't crash."""
+        """Claim a delivered task. Returns the task, or None meaning
+        "acknowledge and drop the message". At-least-once delivery makes every
+        branch here a real scenario, not defensive fluff:
+
+        - row missing: the enqueueing transaction never committed;
+        - terminal row: duplicate delivery after the task already settled;
+        - RUNNING row: redelivery after the visibility timeout — the previous
+          worker is presumed dead, so this delivery *takes over* (new attempt,
+          bounded by max_attempts). If the old worker is in fact alive and
+          slow, idempotent outputs and the job-row lock make the double
+          execution converge.
+        """
         locked = self._locked_task_and_job(task_row_id)
         if locked is None:
             return None
         task, job = locked
+        if task.status in TERMINAL_TASK_STATUSES:
+            return None
+        if task.status is TaskStatus.RUNNING:
+            if task.attempts >= task.max_attempts:
+                self._fail(
+                    task,
+                    job,
+                    f"worker lost mid-task; retries exhausted after {task.attempts} attempts",
+                )
+                return None
+            task.attempts += 1
+            task.started_at = utcnow()
+            self._refresh_job(job)
+            return task
         transition_task(task, TaskStatus.RUNNING)
         task.attempts += 1
         self._refresh_job(job)
         return task
 
-    def complete_task(self, task_row_id: UUID) -> list[TaskDispatch]:
-        """RUNNING -> SUCCEEDED, then queue whatever the success unblocked."""
+    def complete_task(
+        self,
+        task_row_id: UUID,
+        *,
+        outputs: tuple[AssetOutput, ...] = (),
+        video_duration_seconds: float | None = None,
+    ) -> list[TaskDispatch]:
+        """RUNNING -> SUCCEEDED. Records produced assets (upsert on storage
+        key, so a re-executed task converges instead of duplicating) and any
+        probed duration, then queues whatever the success unblocked — all in
+        one transaction."""
         task, job = self._require_locked(task_row_id)
         transition_task(task, TaskStatus.SUCCEEDED)
+
+        video = job.video
+        if video_duration_seconds is not None and video.duration_seconds is None:
+            video.duration_seconds = video_duration_seconds
+        for output in outputs:
+            self._upsert_asset(task, output)
+
         return self._dispatch_ready(job)
 
     def retry_task(self, task_row_id: UUID, error: str) -> bool:
@@ -146,6 +201,26 @@ class JobService:
             if dependent.status in (TaskStatus.PENDING, TaskStatus.QUEUED):
                 transition_task(dependent, TaskStatus.CANCELLED)
         self._refresh_job(job)
+
+    def _upsert_asset(self, task: Task, output: AssetOutput) -> None:
+        existing = self.session.scalars(
+            select(Asset).where(Asset.storage_key == output.storage_key)
+        ).first()
+        if existing is not None:
+            existing.task_id = task.id
+            existing.size_bytes = output.size_bytes
+            existing.meta = output.meta
+            return
+        self.session.add(
+            Asset(
+                video_id=task.job.video_id,
+                task_id=task.id,
+                kind=output.kind,
+                storage_key=output.storage_key,
+                size_bytes=output.size_bytes,
+                meta=output.meta,
+            )
+        )
 
     def _task_by_name(self, job: Job, name: TaskName) -> Task:
         for t in job.tasks:

@@ -28,6 +28,8 @@ data/
 *.mkv
 *.mov
 *.wav
+# ...except the small committed test fixture
+!backend/tests/fixtures/sample.mp4
 
 # IDE / OS
 .idea/

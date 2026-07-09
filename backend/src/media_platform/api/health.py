@@ -11,9 +11,9 @@ import redis
 from fastapi import APIRouter, Response, status
 from sqlalchemy import text
 
-from media_platform.api.deps import get_object_storage
 from media_platform.core.config import get_settings
 from media_platform.db.session import get_engine
+from media_platform.storage.object_storage import get_object_storage
 
 router = APIRouter(tags=["health"])
 

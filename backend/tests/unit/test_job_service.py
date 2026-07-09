@@ -2,12 +2,16 @@
 simulating what the worker runner does — no Celery, no broker."""
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from media_platform.models.enums import JobStatus, TaskName, TaskStatus, VideoStatus
+from media_platform.models.asset import Asset
+from media_platform.models.enums import AssetKind, JobStatus, TaskName, TaskStatus, VideoStatus
+from media_platform.models.job import Job
+from media_platform.models.task import Task
 from media_platform.models.video import Video
 from media_platform.services.exceptions import InvalidStateError
-from media_platform.services.job_service import JobService
+from media_platform.services.job_service import AssetOutput, JobService
 from media_platform.services.pipeline import TaskDispatch
 
 
@@ -117,3 +121,92 @@ class TestMissingRow:
         from uuid import uuid4
 
         assert JobService(session).start_task(uuid4()) is None
+
+
+class TestAtLeastOnceDelivery:
+    """start_task branches for redelivered messages (docstring scenarios)."""
+
+    def _running_probe(self, svc: JobService, uploaded_video: Video):
+        _, dispatches = svc.create_job_for_video(uploaded_video)
+        probe_id = dispatches[0].task_row_id
+        task = svc.start_task(probe_id)
+        assert task is not None and task.status is TaskStatus.RUNNING
+        return probe_id
+
+    def test_duplicate_delivery_after_success_is_dropped(
+        self, session: Session, uploaded_video: Video
+    ) -> None:
+        svc = JobService(session)
+        probe_id = self._running_probe(svc, uploaded_video)
+        svc.complete_task(probe_id)
+        assert svc.start_task(probe_id) is None  # ack and drop
+
+    def test_redelivery_of_running_task_is_a_takeover(
+        self, session: Session, uploaded_video: Video
+    ) -> None:
+        svc = JobService(session)
+        probe_id = self._running_probe(svc, uploaded_video)
+        taken_over = svc.start_task(probe_id)  # visibility timeout fired
+        assert taken_over is not None
+        assert taken_over.status is TaskStatus.RUNNING
+        assert taken_over.attempts == 2
+
+    def test_takeover_respects_max_attempts(self, session: Session, uploaded_video: Video) -> None:
+        svc = JobService(session)
+        probe_id = self._running_probe(svc, uploaded_video)
+        assert svc.start_task(probe_id) is not None  # attempts 2
+        assert svc.start_task(probe_id) is not None  # attempts 3
+        assert svc.start_task(probe_id) is None  # exhausted -> failed
+        job = session.scalars(select(Job)).one()
+        assert job.status is JobStatus.FAILED
+        probe = next(t for t in job.tasks if t.name is TaskName.PROBE)
+        assert probe.status is TaskStatus.FAILED
+        assert "worker lost" in (probe.error or "")
+
+
+class TestAssetOutputs:
+    def test_complete_records_assets_and_duration(
+        self, session: Session, uploaded_video: Video
+    ) -> None:
+        svc = JobService(session)
+        _, dispatches = svc.create_job_for_video(uploaded_video)
+        probe_id = dispatches[0].task_row_id
+        svc.start_task(probe_id)
+        svc.complete_task(
+            probe_id,
+            outputs=(
+                AssetOutput(
+                    kind=AssetKind.THUMBNAIL,
+                    storage_key=f"assets/{uploaded_video.id}/thumbnail.jpg",
+                    size_bytes=1234,
+                    meta={"width": 640},
+                ),
+            ),
+            video_duration_seconds=42.5,
+        )
+        asset = session.scalars(select(Asset)).one()
+        assert asset.kind is AssetKind.THUMBNAIL
+        assert asset.video_id == uploaded_video.id
+        assert float(uploaded_video.duration_seconds) == 42.5
+
+    def test_rerun_upserts_instead_of_duplicating(
+        self, session: Session, uploaded_video: Video
+    ) -> None:
+        svc = JobService(session)
+        _, dispatches = svc.create_job_for_video(uploaded_video)
+        probe_id = dispatches[0].task_row_id
+        key = f"assets/{uploaded_video.id}/thumbnail.jpg"
+
+        svc.start_task(probe_id)
+        out = AssetOutput(kind=AssetKind.THUMBNAIL, storage_key=key, size_bytes=1, meta={})
+        svc.complete_task(probe_id, outputs=(out,))
+
+        # Simulate the idempotent re-run converging on the same row: a second
+        # completion attempt for the same storage key must update, not insert.
+        svc._upsert_asset(
+            session.scalars(select(Task)).first(),
+            AssetOutput(kind=AssetKind.THUMBNAIL, storage_key=key, size_bytes=999, meta={}),
+        )
+        rows = list(session.scalars(select(Asset)))
+        assert len(rows) == 1
+        assert rows[0].size_bytes == 999

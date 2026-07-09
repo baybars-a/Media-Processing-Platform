@@ -67,7 +67,8 @@ docs/                     architecture, ADRs, designs, roadmap
 
 ```bash
 docker compose up -d --wait     # postgres, redis, minio, migrations, api, 3 worker pools
-python scripts/smoke.py         # register → presigned upload → job → workers → succeeded
+python scripts/smoke.py         # real video → compressed+thumbnail+audio; corrupt file → clean failure
+python scripts/chaos_demo.py    # kill a worker mid-task and watch the job recover
 ```
 
 Interactive API docs: http://localhost:8000/docs · MinIO console: http://localhost:9001
@@ -81,24 +82,47 @@ Local development without Docker: `cd backend && uv sync --all-extras`, copy
 `uv run pytest -m integration` (spins real Postgres/Redis/MinIO via
 testcontainers — needs Docker).
 
+## Fault tolerance, demonstrated live
+
+`scripts/chaos_demo.py` uploads a 60-second video, waits until a worker is
+mid-`transcode`, and **kills the worker container**. Real output:
+
+```
+>>> 'thumbnail' is RUNNING on worker-media. Killing the worker NOW. <<<
+$ docker compose kill worker-media
+$ docker compose up -d worker-media
+  running   ... extract_audio=running(a1) transcode=running(a1) ...   ← stuck: worker is dead
+  running   ... (Redis visibility timeout counting down) ...
+  succeeded ... extract_audio=succeeded(a2) transcode=succeeded(a2) ...  ← taken over, attempt 2
+
+CHAOS DEMO PASSED: worker killed mid-task; job completed with zero data loss.
+```
+
+Why it works: `acks_late` means a dead worker's message is redelivered after
+the visibility timeout; the redelivery *takes over* the still-`RUNNING` task
+row (bounded by `max_attempts`); deterministic output keys make the re-run
+overwrite, not duplicate (ADR-0002/0004).
+
 ## Status
 
 | Milestone | State |
 |---|---|
 | 1 — Foundation (architecture & design) | ✅ complete |
 | 2 — Distributed processing skeleton (API, queue, workers, DAG, auth, CI) | ✅ complete |
-| 3 — Video processing (ffmpeg) | ⏳ next |
-| 4 — AI integration (Whisper, captions, highlights) | — |
+| 3 — Video processing (ffmpeg pipeline, assets, fault-tolerance demo) | ✅ complete |
+| 4 — AI integration (Whisper, captions, highlights) | ⏳ next |
 | 5 — Scalability & resilience | — |
 | 6 — Observability (Prometheus/Grafana) | — |
 | 7 — Kubernetes | — |
 | 8 — Frontend & polish | — |
 
-Milestone 2 runs the full distributed loop with placeholder processors: the
-DAG (probe → transcode ∥ thumbnail ∥ extract_audio → transcribe → captions ∥
-highlights) executes across three independently scaled worker pools, with
-state machines, retries, and idempotent at-least-once execution — ffmpeg and
-Whisper drop into the same task contract in Milestones 3–4.
+The pipeline today: `probe` validates the untrusted upload (ffprobe) and
+records duration; `transcode` produces browser-ready H.264 720p
+(`+faststart`); `thumbnail` grabs a frame at 10%; `extract_audio` emits
+16 kHz mono WAV — deliberately Whisper-ready for Milestone 4. Every produced
+asset is a DB row pointing at object storage, downloadable via presigned URL
+(`GET /v1/assets/{id}/download`). Transcription/captions/highlights are still
+placeholders behind the same processor contract.
 
 ## Stack
 

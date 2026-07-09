@@ -37,6 +37,16 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_ttl_minutes: int = 30
 
+    # Redis redelivers an unacked message after this many seconds — the
+    # recovery clock when a worker dies mid-task. Must exceed the longest
+    # legitimate task; dev/demo environments set it low (~60s) so the
+    # kill-a-worker demo recovers quickly.
+    celery_visibility_timeout_seconds: int = 3 * 60 * 60
+    # Hard ceiling on a single ffmpeg/ffprobe invocation.
+    ffmpeg_timeout_seconds: int = 15 * 60
+    # How long Milestone-4 placeholder processors pretend to work.
+    placeholder_seconds: float = 0.5
+
 
 @lru_cache
 def get_settings() -> Settings:

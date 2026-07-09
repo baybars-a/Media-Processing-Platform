@@ -17,6 +17,9 @@ x-backend-env: &backend-env
   JWT_SECRET: dev-only-secret-not-for-production-0000
   ENVIRONMENT: dev
   LOG_JSON: "true"
+  # Short redelivery clock so the kill-a-worker demo (scripts/chaos_demo.py)
+  # recovers in ~1 minute. Production keeps the code default (hours).
+  CELERY_VISIBILITY_TIMEOUT_SECONDS: "60"
 
 x-worker: &worker
   build:

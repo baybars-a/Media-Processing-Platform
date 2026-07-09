@@ -13,7 +13,9 @@ from media_platform.api.deps import (
     TaskQueueDep,
     UploadServiceDep,
 )
+from media_platform.models.asset import Asset
 from media_platform.models.video import Video
+from media_platform.schemas.assets import AssetRead
 from media_platform.schemas.jobs import JobCreatedResponse, JobRead
 from media_platform.schemas.videos import VideoList, VideoRead
 from media_platform.services.exceptions import UploadValidationError
@@ -95,3 +97,12 @@ def list_jobs_for_video(
     video = uploads.get_owned_video(owner=user, video_id=video_id)
     ordered = sorted(video.jobs, key=lambda j: j.created_at, reverse=True)
     return [JobRead.from_job(j) for j in ordered]
+
+
+@router.get("/{video_id}/assets", response_model=list[AssetRead])
+def list_assets_for_video(
+    video_id: UUID, user: CurrentUserDep, uploads: UploadServiceDep, db: DbDep
+) -> list[AssetRead]:
+    video = uploads.get_owned_video(owner=user, video_id=video_id)
+    rows = db.scalars(select(Asset).where(Asset.video_id == video.id).order_by(Asset.kind))
+    return [AssetRead.model_validate(a) for a in rows]

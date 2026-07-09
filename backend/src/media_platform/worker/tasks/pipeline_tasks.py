@@ -1,14 +1,21 @@
 """Pipeline task definitions: thin Celery wrappers around a shared runner.
 
 The runner owns the lifecycle protocol (ADR-0004/0006):
-  QUEUED -> RUNNING -> processor() -> SUCCEEDED, then enqueue whatever the
-  success unblocked. TransientTaskError retries with backoff while attempts
-  remain; anything else fails the task and cancels its downstream.
 
-Milestone 2: processors are placeholders (see worker/processors/placeholder.py);
-ffmpeg and Whisper replace them in Milestones 3-4 without touching this file.
+  claim (QUEUED->RUNNING, or takeover)  ->  processor runs in a scratch dir
+  ->  produced files uploaded to deterministic keys  ->  one transaction:
+  SUCCEEDED + asset rows + dispatch of unblocked tasks  ->  commit  ->
+  enqueue.
+
+Failure mapping: TransientTaskError retries with backoff while attempts
+remain; ProcessingFailedError (and anything unexpected) fails permanently and
+cancels downstream tasks. Uploads happen *before* the success transaction so a
+crash between them re-runs the task and overwrites the same keys — idempotent
+by key design, never duplicated.
 """
 
+import tempfile
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -19,9 +26,12 @@ from media_platform.db.session import session_scope
 from media_platform.models.enums import TaskName
 from media_platform.services import pipeline
 from media_platform.services.exceptions import TransientTaskError
-from media_platform.services.job_service import JobService
+from media_platform.services.job_service import AssetOutput, JobService
+from media_platform.storage import keys
+from media_platform.storage.object_storage import get_object_storage
 from media_platform.worker.celery_app import celery_app
 from media_platform.worker.processors import PROCESSORS
+from media_platform.worker.processors.contract import ProcessorInput, ProcessorResult
 from media_platform.worker.queueing import CeleryTaskQueue, enqueue_all
 
 logger = get_logger(__name__)
@@ -29,23 +39,64 @@ logger = get_logger(__name__)
 _RETRY_BACKOFF_SECONDS = (5, 30, 120)
 
 
+def _claim(row_id: UUID) -> tuple[int, UUID, str, str] | None:
+    """First transaction: claim the task; capture what the processor needs."""
+    with session_scope() as session:
+        task = JobService(session).start_task(row_id)
+        if task is None:
+            return None
+        video = task.job.video
+        return task.attempts, video.id, video.storage_key, video.content_type
+
+
+def _execute(
+    name: TaskName, video_id: UUID, raw_key: str, content_type: str
+) -> tuple[ProcessorResult, tuple[AssetOutput, ...]]:
+    """Run the processor in a scratch dir that outlives nothing."""
+    storage = get_object_storage()
+    with tempfile.TemporaryDirectory(prefix=f"task-{name.value}-") as tmp:
+        inp = ProcessorInput(
+            video_id=video_id,
+            raw_key=raw_key,
+            content_type=content_type,
+            workdir=Path(tmp),
+            storage=storage,
+        )
+        result = PROCESSORS[name](inp)
+        # Upload before the success transaction, inside the tempdir's lifetime.
+        outputs = []
+        for produced in result.assets:
+            key = keys.asset_key(video_id, produced.kind)
+            storage.upload_file(
+                src=str(produced.path),
+                key=key,
+                content_type=keys.ASSET_CONTENT_TYPES[produced.kind],
+            )
+            outputs.append(
+                AssetOutput(
+                    kind=produced.kind,
+                    storage_key=key,
+                    size_bytes=produced.path.stat().st_size,
+                    meta=produced.meta,
+                )
+            )
+        return result, tuple(outputs)
+
+
 def _run(celery_self: Any, name: TaskName, task_row_id: str) -> None:
     row_id = UUID(task_row_id)
     structlog.contextvars.bind_contextvars(task_name=name.value, task_row_id=task_row_id)
     try:
-        with session_scope() as session:
-            task = JobService(session).start_task(row_id)
-            if task is None:
-                # Message without a committed row: its transaction never
-                # committed. Ack and drop (see JobService module docstring).
-                logger.warning("task_row_missing_dropping_message")
-                return
-            attempt = task.attempts
-            structlog.contextvars.bind_contextvars(job_id=str(task.job_id), attempt=attempt)
-
+        claimed = _claim(row_id)
+        if claimed is None:
+            logger.warning("task_claim_dropped")  # missing, duplicate, or dead-takeover
+            return
+        attempt, video_id, raw_key, content_type = claimed
+        structlog.contextvars.bind_contextvars(video_id=str(video_id), attempt=attempt)
         logger.info("task_started")
+
         try:
-            PROCESSORS[name](row_id)
+            result, outputs = _execute(name, video_id, raw_key, content_type)
         except TransientTaskError as exc:
             with session_scope() as session:
                 should_retry = JobService(session).retry_task(row_id, str(exc))
@@ -62,10 +113,18 @@ def _run(celery_self: Any, name: TaskName, task_row_id: str) -> None:
             return
 
         with session_scope() as session:
-            dispatches = JobService(session).complete_task(row_id)
+            dispatches = JobService(session).complete_task(
+                row_id,
+                outputs=outputs,
+                video_duration_seconds=result.video_duration_seconds,
+            )
         # Enqueue only after the commit above; see JobService docstring.
         enqueue_all(CeleryTaskQueue(celery_app), dispatches)
-        logger.info("task_succeeded", unblocked=[d.celery_name for d in dispatches])
+        logger.info(
+            "task_succeeded",
+            assets=[o.kind.value for o in outputs],
+            unblocked=[d.celery_name for d in dispatches],
+        )
     finally:
         structlog.contextvars.clear_contextvars()
 

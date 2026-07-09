@@ -8,10 +8,10 @@ import structlog
 from fastapi import FastAPI, Request, Response
 
 from media_platform.api import health, v1
-from media_platform.api.deps import get_object_storage
 from media_platform.api.errors import register_error_handlers
 from media_platform.core.config import get_settings
 from media_platform.core.logging import configure_logging, get_logger
+from media_platform.storage.object_storage import get_object_storage
 
 logger = get_logger(__name__)
 

@@ -1,13 +1,25 @@
-"""The Milestone 2 exit criterion, as a test: upload bytes to a presigned URL,
-complete, and watch the job run queued -> running -> succeeded through a real
-API, broker, worker, database, and object store."""
+"""Milestone 2+3 exit criteria as tests: a real video goes in through a
+presigned URL and comes out the other end as downloadable assets; a corrupt
+file fails cleanly at probe with downstream tasks cancelled.
 
+Requires ffmpeg on the host (the Celery worker subprocess runs here); CI
+installs it, and the tests skip with a clear message when it is missing.
+"""
+
+import shutil
 import time
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import pytest
 
-FAKE_VIDEO = b"\x00" * 4096  # placeholder pipeline never parses content
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "sample.mp4"
+
+requires_ffmpeg = pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe not on PATH (worker subprocess runs on the host)",
+)
 
 
 def register_and_login(client) -> dict[str, str]:
@@ -19,19 +31,33 @@ def register_and_login(client) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def initiate_and_put(client, headers: dict[str, str]) -> str:
+def initiate_and_put(client, headers: dict[str, str], payload: bytes) -> str:
     r = client.post(
         "/v1/uploads",
-        json={"filename": "demo.mp4", "size_bytes": len(FAKE_VIDEO), "content_type": "video/mp4"},
+        json={"filename": "demo.mp4", "size_bytes": len(payload), "content_type": "video/mp4"},
         headers=headers,
     )
     assert r.status_code == 201, r.text
     body = r.json()
     put = httpx.put(
-        body["upload_url"], content=FAKE_VIDEO, headers={"Content-Type": "video/mp4"}, timeout=30
+        body["upload_url"], content=payload, headers={"Content-Type": "video/mp4"}, timeout=60
     )
     assert put.status_code == 200, put.text
     return str(body["video_id"])
+
+
+def complete_and_wait(client, headers: dict[str, str], video_id: str, timeout: float = 180.0):
+    r = client.post(f"/v1/videos/{video_id}/complete", headers=headers)
+    assert r.status_code == 202, r.text
+    job_id = r.json()["job_id"]
+    deadline = time.monotonic() + timeout
+    job = None
+    while time.monotonic() < deadline:
+        job = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
+        if job["status"] in ("succeeded", "failed", "cancelled"):
+            return job
+        time.sleep(0.5)
+    raise AssertionError(f"job never settled: {job}")
 
 
 def test_complete_before_upload_is_rejected(client) -> None:
@@ -47,31 +73,52 @@ def test_complete_before_upload_is_rejected(client) -> None:
     assert "no object found" in r.json()["error"]["message"]
 
 
-def test_presigned_upload_then_full_pipeline(client, worker) -> None:
+@requires_ffmpeg
+def test_real_video_produces_downloadable_assets(client, worker) -> None:
     headers = register_and_login(client)
-    video_id = initiate_and_put(client, headers)
+    video_id = initiate_and_put(client, headers, FIXTURE.read_bytes())
 
-    r = client.post(f"/v1/videos/{video_id}/complete", headers=headers)
-    assert r.status_code == 202, r.text
-    job_id = r.json()["job_id"]
+    job = complete_and_wait(client, headers, video_id)
+    assert job["status"] == "succeeded", job
+    assert all(t["status"] == "succeeded" for t in job["tasks"])
 
-    # Poll like a real client until the job settles.
-    deadline = time.monotonic() + 120
-    job = None
-    while time.monotonic() < deadline:
-        job = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
-        if job["status"] in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(0.5)
-
-    assert job is not None and job["status"] == "succeeded", f"job never succeeded: {job}"
-    assert job["progress"] == {"total_tasks": 7, "succeeded": 7, "failed": 0}
-    assert all(t["status"] == "succeeded" and t["attempts"] == 1 for t in job["tasks"])
-
+    # Probe persisted the real duration.
     video = client.get(f"/v1/videos/{video_id}", headers=headers).json()
     assert video["status"] == "ready"
+    assert video["duration_seconds"] == pytest.approx(3.0, abs=0.5)
 
-    # Double-complete is a state conflict, not a crash.
+    # ffmpeg produced the Milestone 3 asset set.
+    assets = client.get(f"/v1/videos/{video_id}/assets", headers=headers).json()
+    kinds = {a["kind"] for a in assets}
+    assert kinds == {"compressed_video", "thumbnail", "audio"}
+    assert all(a["size_bytes"] > 0 for a in assets)
+
+    # And each asset is actually downloadable via its presigned URL.
+    for asset in assets:
+        r = client.get(f"/v1/assets/{asset['id']}/download", headers=headers)
+        assert r.status_code == 200
+        blob = httpx.get(r.json()["download_url"], timeout=60)
+        assert blob.status_code == 200
+        assert len(blob.content) == asset["size_bytes"]
+
+
+@requires_ffmpeg
+def test_corrupt_upload_fails_cleanly_at_probe(client, worker) -> None:
+    headers = register_and_login(client)
+    video_id = initiate_and_put(client, headers, b"\x00" * 4096)  # not a video
+
+    job = complete_and_wait(client, headers, video_id)
+    assert job["status"] == "failed"
+    by_name = {t["name"]: t for t in job["tasks"]}
+    assert by_name["probe"]["status"] == "failed"
+    assert by_name["probe"]["error"]  # ffprobe's complaint is preserved
+    # Everything downstream was cancelled, not left dangling.
+    assert all(t["status"] == "cancelled" for name, t in by_name.items() if name != "probe")
+    video = client.get(f"/v1/videos/{video_id}", headers=headers).json()
+    assert video["status"] == "failed"
+
+    # A failed video can be re-processed once fixed — but not while nothing
+    # changed: completing again is still a 409 (upload already completed).
     r = client.post(f"/v1/videos/{video_id}/complete", headers=headers)
     assert r.status_code == 409
 
@@ -79,7 +126,7 @@ def test_presigned_upload_then_full_pipeline(client, worker) -> None:
 def test_video_listing_pagination(client) -> None:
     headers = register_and_login(client)
     for _ in range(3):
-        initiate_and_put(client, headers)
+        initiate_and_put(client, headers, b"\x00" * 1024)
 
     r = client.get("/v1/videos?limit=2", headers=headers)
     assert r.status_code == 200
@@ -95,7 +142,7 @@ def test_video_listing_pagination(client) -> None:
 
 def test_cannot_read_foreign_job(client, worker) -> None:
     owner = register_and_login(client)
-    video_id = initiate_and_put(client, owner)
+    video_id = initiate_and_put(client, owner, b"\x00" * 1024)
     job_id = client.post(f"/v1/videos/{video_id}/complete", headers=owner).json()["job_id"]
 
     intruder = register_and_login(client)

@@ -27,8 +27,9 @@ def create_celery_app() -> Celery:
         # No result backend: job state lives in PostgreSQL (ADR-0004).
         task_ignore_result=True,
         # Must exceed the longest legitimate task, or Redis re-delivers a task
-        # that is still running (classic Celery/Redis footgun).
-        broker_transport_options={"visibility_timeout": 3 * 60 * 60},
+        # that is still running (classic Celery/Redis footgun). If it fires
+        # anyway, JobService.start_task treats the redelivery as a takeover.
+        broker_transport_options={"visibility_timeout": settings.celery_visibility_timeout_seconds},
         task_routes={
             pipeline.celery_task_name(name): {"queue": queue}
             for name, queue in pipeline.QUEUE_FOR_TASK.items()

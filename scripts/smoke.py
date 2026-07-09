@@ -1,8 +1,10 @@
 """End-to-end smoke test against a running stack (docker compose up).
 
-Register -> login -> presigned upload -> complete -> poll job to a terminal
-state. Exercises every service: API, Postgres, Redis, MinIO, and all three
-worker queues.
+Two acts:
+  1. A real video: register -> presigned upload -> pipeline -> downloadable
+     compressed video, thumbnail, and extracted audio.
+  2. A corrupt file: probe rejects it, downstream tasks are cancelled, the
+     job fails cleanly with the ffprobe error preserved.
 
 Usage: python scripts/smoke.py [--api http://localhost:8000]
 """
@@ -11,74 +13,94 @@ import argparse
 import sys
 import time
 import uuid
+from pathlib import Path
 
 import httpx
+
+FIXTURE = Path(__file__).resolve().parents[1] / "backend" / "tests" / "fixtures" / "sample.mp4"
+
+
+def login(client: httpx.Client) -> dict[str, str]:
+    email = f"smoke-{uuid.uuid4().hex[:8]}@example.com"
+    password = "smoke-test-password-1"
+    r = client.post("/v1/auth/register", json={"email": email, "password": password})
+    assert r.status_code == 201, r.text
+    token = client.post("/v1/auth/login", json={"email": email, "password": password}).json()[
+        "access_token"
+    ]
+    print(f"registered + logged in as {email}")
+    return {"Authorization": f"Bearer {token}"}
+
+
+def upload(client: httpx.Client, headers: dict[str, str], payload: bytes, name: str) -> str:
+    r = client.post(
+        "/v1/uploads",
+        json={"filename": name, "size_bytes": len(payload), "content_type": "video/mp4"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    put = httpx.put(
+        body["upload_url"], content=payload, headers={"Content-Type": "video/mp4"}, timeout=120
+    )
+    assert put.status_code == 200, f"presigned PUT failed: {put.status_code} {put.text}"
+    return str(body["video_id"])
+
+
+def run_job(client: httpx.Client, headers: dict[str, str], video_id: str, timeout: float) -> dict:
+    r = client.post(f"/v1/videos/{video_id}/complete", headers=headers)
+    assert r.status_code == 202, r.text
+    job_id = r.json()["job_id"]
+    print(f"job {job_id} accepted (202)")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
+        done, total = job["progress"]["succeeded"], job["progress"]["total_tasks"]
+        print(f"  status={job['status']:<9} tasks {done}/{total}")
+        if job["status"] in ("succeeded", "failed", "cancelled"):
+            return job
+        time.sleep(1.0)
+    raise AssertionError("job never settled")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", default="http://localhost:8000")
-    parser.add_argument("--timeout", type=float, default=120.0)
-    api = parser.parse_args()
+    parser.add_argument("--timeout", type=float, default=180.0)
+    args = parser.parse_args()
 
-    client = httpx.Client(base_url=api.api, timeout=30)
-    email = f"smoke-{uuid.uuid4().hex[:8]}@example.com"
-    password = "smoke-test-password-1"
-
+    client = httpx.Client(base_url=args.api, timeout=30)
     ready = client.get("/readyz").json()
     print(f"readyz: {ready}")
     assert ready["status"] == "ready", "stack is not ready"
+    headers = login(client)
 
-    r = client.post("/v1/auth/register", json={"email": email, "password": password})
-    assert r.status_code == 201, r.text
-    token = client.post(
-        "/v1/auth/login", json={"email": email, "password": password}
-    ).json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
-    print(f"registered + logged in as {email}")
+    print("\n--- act 1: a real video ---")
+    video_id = upload(client, headers, FIXTURE.read_bytes(), "sample.mp4")
+    job = run_job(client, headers, video_id, args.timeout)
+    assert job["status"] == "succeeded", job
 
-    payload = b"\x00" * 65536
-    r = client.post(
-        "/v1/uploads",
-        json={"filename": "smoke.mp4", "size_bytes": len(payload), "content_type": "video/mp4"},
-        headers=headers,
-    )
-    assert r.status_code == 201, r.text
-    upload = r.json()
-    print(f"video_id={upload['video_id']}")
+    video = client.get(f"/v1/videos/{video_id}", headers=headers).json()
+    print(f"video ready, probed duration: {video['duration_seconds']}s")
 
-    put = httpx.put(
-        upload["upload_url"],
-        content=payload,
-        headers={"Content-Type": "video/mp4"},
-        timeout=60,
-    )
-    assert put.status_code == 200, f"presigned PUT failed: {put.status_code} {put.text}"
-    print("uploaded bytes directly to object storage (API never saw them)")
+    assets = client.get(f"/v1/videos/{video_id}/assets", headers=headers).json()
+    for asset in assets:
+        dl = client.get(f"/v1/assets/{asset['id']}/download", headers=headers).json()
+        blob = httpx.get(dl["download_url"], timeout=60)
+        assert blob.status_code == 200 and len(blob.content) == asset["size_bytes"]
+        print(f"  asset {asset['kind']:<17} {asset['size_bytes']:>9} bytes  downloaded OK")
+    assert {a["kind"] for a in assets} == {"compressed_video", "thumbnail", "audio"}
 
-    r = client.post(f"/v1/videos/{upload['video_id']}/complete", headers=headers)
-    assert r.status_code == 202, r.text
-    job_id = r.json()["job_id"]
-    print(f"job {job_id} accepted (202)")
+    print("\n--- act 2: a corrupt file ---")
+    bad_id = upload(client, headers, b"\x00" * 4096, "garbage.mp4")
+    job = run_job(client, headers, bad_id, args.timeout)
+    assert job["status"] == "failed", job
+    probe = next(t for t in job["tasks"] if t["name"] == "probe")
+    cancelled = [t["name"] for t in job["tasks"] if t["status"] == "cancelled"]
+    print(f"probe failed as designed: {probe['error'][:80]}...")
+    print(f"downstream cancelled: {', '.join(sorted(cancelled))}")
 
-    deadline = time.monotonic() + api.timeout
-    while time.monotonic() < deadline:
-        job = client.get(f"/v1/jobs/{job_id}", headers=headers).json()
-        done = job["progress"]["succeeded"]
-        total = job["progress"]["total_tasks"]
-        print(f"  status={job['status']:<9} tasks {done}/{total}")
-        if job["status"] in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(1.0)
-
-    if job["status"] != "succeeded":
-        print(f"FAILED: {job}")
-        return 1
-
-    video = client.get(f"/v1/videos/{upload['video_id']}", headers=headers).json()
-    assert video["status"] == "ready", video
-    print(f"video status: {video['status']}")
-    print("SMOKE TEST PASSED: upload -> queue -> workers -> succeeded")
+    print("\nSMOKE TEST PASSED: real video processed, corrupt video rejected cleanly")
     return 0
 
 

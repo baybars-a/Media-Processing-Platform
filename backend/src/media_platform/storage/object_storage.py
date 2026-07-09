@@ -9,13 +9,14 @@ internal one (see ADR-0003, local-dev consequence).
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 import boto3
 from botocore.client import Config
 from botocore.exceptions import ClientError
 
-from media_platform.core.config import Settings
+from media_platform.core.config import Settings, get_settings
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,12 @@ class ObjectStorage:
             url=url, expires_at=datetime.now(UTC) + timedelta(seconds=self._download_ttl)
         )
 
+    def download_file(self, *, key: str, dest: str) -> None:
+        self._internal.download_file(self._bucket, key, dest)
+
+    def upload_file(self, *, src: str, key: str, content_type: str) -> None:
+        self._internal.upload_file(src, self._bucket, key, ExtraArgs={"ContentType": content_type})
+
     def head(self, key: str) -> ObjectStat | None:
         try:
             resp = self._internal.head_object(Bucket=self._bucket, Key=key)
@@ -96,3 +103,9 @@ class ObjectStorage:
             return True
         except Exception:
             return False
+
+
+@lru_cache
+def get_object_storage() -> ObjectStorage:
+    """Process-wide client (API request handlers and worker tasks alike)."""
+    return ObjectStorage(get_settings())

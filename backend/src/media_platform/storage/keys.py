@@ -24,6 +24,15 @@ _ASSET_FILENAMES = {
     AssetKind.HIGHLIGHTS: "highlights.json",
 }
 
+ASSET_CONTENT_TYPES = {
+    AssetKind.COMPRESSED_VIDEO: "video/mp4",
+    AssetKind.THUMBNAIL: "image/jpeg",
+    AssetKind.AUDIO: "audio/wav",
+    AssetKind.TRANSCRIPT: "application/json",
+    AssetKind.CAPTIONS: "text/vtt",
+    AssetKind.HIGHLIGHTS: "application/json",
+}
+
 
 def extension_for(content_type: str) -> str | None:
     return _EXTENSION_FOR_CONTENT_TYPE.get(content_type)

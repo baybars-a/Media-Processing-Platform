@@ -1,16 +1,20 @@
-"""Processor registry: TaskName -> callable(task_row_id).
+"""Processor registry: TaskName -> Processor (see contract.py).
 
-Processors are plain functions that know nothing about Celery or HTTP; they
-receive the task row id and do the actual work. Milestone 2 ships placeholders;
-Milestones 3-4 swap in ffmpeg/Whisper implementations behind the same contract.
+Milestone 3: probe/transcode/thumbnail/extract_audio are real ffmpeg.
+Milestone 4 replaces the remaining placeholders with Whisper and analysis.
 """
 
-from collections.abc import Callable
-from uuid import UUID
-
 from media_platform.models.enums import TaskName
+from media_platform.worker.processors import ffmpeg
+from media_platform.worker.processors.contract import Processor
 from media_platform.worker.processors.placeholder import make_placeholder
 
-PROCESSORS: dict[TaskName, Callable[[UUID], None]] = {
-    name: make_placeholder(name) for name in TaskName
+PROCESSORS: dict[TaskName, Processor] = {
+    TaskName.PROBE: ffmpeg.probe,
+    TaskName.TRANSCODE: ffmpeg.transcode,
+    TaskName.THUMBNAIL: ffmpeg.thumbnail,
+    TaskName.EXTRACT_AUDIO: ffmpeg.extract_audio,
+    TaskName.TRANSCRIBE: make_placeholder(TaskName.TRANSCRIBE),
+    TaskName.GENERATE_CAPTIONS: make_placeholder(TaskName.GENERATE_CAPTIONS),
+    TaskName.DETECT_HIGHLIGHTS: make_placeholder(TaskName.DETECT_HIGHLIGHTS),
 }

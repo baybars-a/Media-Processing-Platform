@@ -15,6 +15,12 @@ RUN uv sync --frozen --no-dev --extra worker
 
 FROM python:3.12-slim
 
+# ffmpeg/ffprobe are the media engine (Milestone 3). This is why the worker
+# image is separate from the API image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system app && useradd --system --gid app app
 WORKDIR /app
 COPY --from=builder --chown=app:app /app /app
