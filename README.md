@@ -63,21 +63,42 @@ docs/                     architecture, ADRs, designs, roadmap
 .github/workflows/        CI: lint, typecheck, test (Milestone 2)
 ```
 
+## Quickstart
+
+```bash
+docker compose up -d --wait     # postgres, redis, minio, migrations, api, 3 worker pools
+python scripts/smoke.py         # register → presigned upload → job → workers → succeeded
+```
+
+Interactive API docs: http://localhost:8000/docs · MinIO console: http://localhost:9001
+
+Default ports taken? Host ports are parameterized:
+`API_PORT=18000 MINIO_PORT=19000 docker compose up -d --wait`, then
+`python scripts/smoke.py --api http://localhost:18000`.
+
+Local development without Docker: `cd backend && uv sync --all-extras`, copy
+`.env.example` to `.env`, then `uv run pytest` (unit) or
+`uv run pytest -m integration` (spins real Postgres/Redis/MinIO via
+testcontainers — needs Docker).
+
 ## Status
 
 | Milestone | State |
 |---|---|
 | 1 — Foundation (architecture & design) | ✅ complete |
-| 2 — Distributed processing skeleton | ⏳ next |
-| 3 — Video processing (ffmpeg) | — |
+| 2 — Distributed processing skeleton (API, queue, workers, DAG, auth, CI) | ✅ complete |
+| 3 — Video processing (ffmpeg) | ⏳ next |
 | 4 — AI integration (Whisper, captions, highlights) | — |
 | 5 — Scalability & resilience | — |
 | 6 — Observability (Prometheus/Grafana) | — |
 | 7 — Kubernetes | — |
 | 8 — Frontend & polish | — |
 
-`docker-compose.yml` and setup instructions arrive with Milestone 2, when there
-is something real to run.
+Milestone 2 runs the full distributed loop with placeholder processors: the
+DAG (probe → transcode ∥ thumbnail ∥ extract_audio → transcribe → captions ∥
+highlights) executes across three independently scaled worker pools, with
+state machines, retries, and idempotent at-least-once execution — ffmpeg and
+Whisper drop into the same task contract in Milestones 3–4.
 
 ## Stack
 

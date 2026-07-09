@@ -1,0 +1,97 @@
+[project]
+name = "media-platform"
+version = "0.2.0"
+description = "Distributed media processing platform: API + Celery workers"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic[email]>=2.7",
+    "pydantic-settings>=2.3",
+    "sqlalchemy>=2.0.30",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.13",
+    "celery[redis]>=5.4",
+    "boto3>=1.34",
+    "structlog>=24.1",
+    "argon2-cffi>=23.1",
+    "pyjwt>=2.8",
+]
+
+[project.optional-dependencies]
+# The API image installs [api]; the worker image installs [worker].
+# ML dependencies (faster-whisper) join [worker] in Milestone 4.
+api = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+]
+worker = []
+
+[dependency-groups]
+dev = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "pytest>=8.2",
+    "pytest-timeout>=2.3",
+    "httpx>=0.27",
+    "testcontainers[postgres,redis,minio]>=4.7",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/media_platform"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "SIM",      # simplify
+    "S",        # bandit (security)
+    "N",        # naming
+    "RUF",
+]
+ignore = [
+    "S101", # assert: used by pytest and for invariant checks
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106"] # hardcoded credentials in tests are fine
+# Alembic-generated files keep their generated formatting.
+"src/media_platform/db/migrations/versions/*" = ["E501", "W291"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["celery.*", "botocore.*", "boto3.*", "testcontainers.*", "argon2.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Celery task decorators defeat strict typing; keep the worker package
+# pragmatic rather than littering it with type: ignore.
+module = ["media_platform.worker.*"]
+disallow_untyped_decorators = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+timeout = 300
+markers = [
+    "integration: requires Docker (real Postgres/Redis/MinIO via testcontainers)",
+]
+# Integration tests are opt-in: `pytest -m integration`
+addopts = "-m 'not integration'"

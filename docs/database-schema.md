@@ -113,9 +113,18 @@ migration ceremony — acceptable because these vocabularies change rarely.
 
 ## Concurrency rules
 
-- Task state transitions use `SELECT … FOR UPDATE` on the task row; the state
-  machine validates the transition inside that lock.
-- The job's derived status update happens in the same transaction, keeping
-  job/task state mutually consistent under concurrent task completion.
-- Isolation stays at `READ COMMITTED`; correctness comes from row locks and the
-  state machine, not from elevated isolation levels.
+- Every worker-side transition locks the **job row first, then the task row**
+  (`SELECT … FOR UPDATE`); the state machine validates the transition inside
+  those locks.
+- The job lock is what makes the derived job status correct: without it, two
+  sibling tasks completing concurrently each read the other's pre-commit
+  status under `READ COMMITTED` and both write a stale job status (lost
+  update — caught live by the Milestone 2 smoke test). Serializing on the job
+  row means each recomputation sees the previous one's commit.
+- Lock order is job → task *everywhere* because permanent failure mutates
+  dependent task rows while holding the job lock; task-first ordering would
+  deadlock against it.
+- The task lock serializes duplicate deliveries of the same task
+  (at-least-once, ADR-0002).
+- Isolation stays at `READ COMMITTED`; correctness comes from ordered row
+  locks and the state machine, not from elevated isolation levels.

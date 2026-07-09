@@ -1,0 +1,125 @@
+# Development environment (never production — that's Kubernetes, Milestone 7).
+# Values below are dev-only credentials by design.
+# Host ports are parameterized so this stack coexists with whatever else is
+# running: e.g. `API_PORT=18000 MINIO_PORT=19000 docker compose up`.
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/media_platform
+  REDIS_URL: redis://redis:6379/0
+  OBJECT_STORAGE_ENDPOINT: http://minio:9000
+  # Presigned URLs are opened by the host browser, so they must be signed
+  # against a host-reachable endpoint (ADR-0003).
+  OBJECT_STORAGE_PUBLIC_ENDPOINT: http://localhost:${MINIO_PORT:-9000}
+  OBJECT_STORAGE_ACCESS_KEY: minioadmin
+  OBJECT_STORAGE_SECRET_KEY: minioadmin
+  OBJECT_STORAGE_BUCKET: media
+  OBJECT_STORAGE_CREATE_BUCKET: "true"
+  JWT_SECRET: dev-only-secret-not-for-production-0000
+  ENVIRONMENT: dev
+  LOG_JSON: "true"
+
+x-worker: &worker
+  build:
+    context: ./backend
+    dockerfile: ../infrastructure/docker/worker.Dockerfile
+  environment: *backend-env
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: media_platform
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d media_platform"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  # One-shot: applies Alembic migrations, then exits. api/workers wait for it.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/api.Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/api.Dockerfile
+    environment: *backend-env
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One worker deployment per queue — the same image, scaled independently
+  # (ADR-0001). `default` rides with media until housekeeping tasks exist.
+  worker-media:
+    <<: *worker
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "media,default", "--loglevel=INFO", "--concurrency=2"]
+
+  worker-transcription:
+    <<: *worker
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "transcription", "--loglevel=INFO", "--concurrency=1"]
+
+  worker-analysis:
+    <<: *worker
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "analysis", "--loglevel=INFO", "--concurrency=2"]
+
+volumes:
+  postgres-data:
+  minio-data:

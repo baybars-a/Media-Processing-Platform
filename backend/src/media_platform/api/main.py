@@ -1,0 +1,64 @@
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+
+import structlog
+from fastapi import FastAPI, Request, Response
+
+from media_platform.api import health, v1
+from media_platform.api.deps import get_object_storage
+from media_platform.api.errors import register_error_handlers
+from media_platform.core.config import get_settings
+from media_platform.core.logging import configure_logging, get_logger
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    configure_logging(json_output=settings.log_json, level=logging.INFO)
+    if settings.object_storage_create_bucket:
+        get_object_storage().ensure_bucket()
+    logger.info("api_started", environment=settings.environment)
+    yield
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Media Processing Platform",
+        version="0.2.0",
+        lifespan=_lifespan,
+    )
+
+    @app.middleware("http")
+    async def request_context(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        request_id = request.headers.get("x-request-id", str(uuid.uuid4()))
+        structlog.contextvars.bind_contextvars(request_id=request_id)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        finally:
+            structlog.contextvars.clear_contextvars()
+        response.headers["x-request-id"] = request_id
+        logger.info(
+            "request",
+            method=request.method,
+            path=request.url.path,
+            status_code=response.status_code,
+            duration_ms=round((time.perf_counter() - started) * 1000, 1),
+            request_id=request_id,
+        )
+        return response
+
+    register_error_handlers(app)
+    app.include_router(health.router)
+    app.include_router(v1.router)
+    return app
+
+
+app = create_app()

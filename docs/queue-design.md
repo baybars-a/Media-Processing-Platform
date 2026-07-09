@@ -19,12 +19,17 @@ asserts every task has an explicit route.
 
 ## Pipeline orchestration
 
-The job DAG is expressed as a Celery canvas assembled by the job service:
+> Revised in Milestone 2 — see ADR-0006. The original plan used Celery canvas;
+> orchestration is now DB-driven: on task success, the job service computes
+> which `PENDING` tasks have all dependencies `SUCCEEDED`, marks them `QUEUED`
+> in the same transaction, and enqueues them after commit. Permanent failure
+> cancels transitive dependents. No Celery result backend is used at all.
+
+The DAG (defined in `services/pipeline.py`):
 
 ```
-group(transcode, thumbnail) runs in parallel with
-chain(extract_audio → transcribe → group(generate_captions, detect_highlights))
-— both preceded by probe (validate/inspect the untrusted upload first)
+probe → transcode | thumbnail | extract_audio (parallel)
+extract_audio → transcribe → generate_captions | detect_highlights (parallel)
 ```
 
 - `probe` runs first and alone: it validates the upload with ffprobe (untrusted
