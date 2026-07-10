@@ -44,8 +44,12 @@ class Settings(BaseSettings):
     celery_visibility_timeout_seconds: int = 3 * 60 * 60
     # Hard ceiling on a single ffmpeg/ffprobe invocation.
     ffmpeg_timeout_seconds: int = 15 * 60
-    # How long Milestone-4 placeholder processors pretend to work.
-    placeholder_seconds: float = 0.5
+
+    # Whisper (faster-whisper/CTranslate2). The model loads once per worker
+    # process; tests/CI use "tiny" to stay fast, dev/demo "base".
+    whisper_model_size: str = "base"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
 
 
 @lru_cache

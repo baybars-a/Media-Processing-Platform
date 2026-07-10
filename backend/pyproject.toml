@@ -18,12 +18,15 @@ dependencies = [
 
 [project.optional-dependencies]
 # The API image installs [api]; the worker image installs [worker].
-# ML dependencies (faster-whisper) join [worker] in Milestone 4.
 api = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
 ]
-worker = []
+# faster-whisper: CTranslate2 backend — no PyTorch, int8 on CPU. This extra
+# is exactly why the worker image is separate from the API image (ADR-0001).
+worker = [
+    "faster-whisper>=1.1",
+]
 
 [dependency-groups]
 dev = [
@@ -77,7 +80,7 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["celery.*", "botocore.*", "boto3.*", "testcontainers.*", "argon2.*"]
+module = ["celery.*", "botocore.*", "boto3.*", "testcontainers.*", "argon2.*", "faster_whisper.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

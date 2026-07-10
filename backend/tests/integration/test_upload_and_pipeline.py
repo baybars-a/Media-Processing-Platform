@@ -6,6 +6,7 @@ Requires ffmpeg on the host (the Celery worker subprocess runs here); CI
 installs it, and the tests skip with a clear message when it is missing.
 """
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -87,19 +88,37 @@ def test_real_video_produces_downloadable_assets(client, worker) -> None:
     assert video["status"] == "ready"
     assert video["duration_seconds"] == pytest.approx(3.0, abs=0.5)
 
-    # ffmpeg produced the Milestone 3 asset set.
+    # The full asset set: ffmpeg outputs (M3) plus AI outputs (M4).
     assets = client.get(f"/v1/videos/{video_id}/assets", headers=headers).json()
     kinds = {a["kind"] for a in assets}
-    assert kinds == {"compressed_video", "thumbnail", "audio"}
+    assert kinds == {
+        "compressed_video",
+        "thumbnail",
+        "audio",
+        "transcript",
+        "captions",
+        "highlights",
+    }
     assert all(a["size_bytes"] > 0 for a in assets)
 
     # And each asset is actually downloadable via its presigned URL.
+    downloaded: dict[str, bytes] = {}
     for asset in assets:
         r = client.get(f"/v1/assets/{asset['id']}/download", headers=headers)
         assert r.status_code == 200
         blob = httpx.get(r.json()["download_url"], timeout=60)
         assert blob.status_code == 200
         assert len(blob.content) == asset["size_bytes"]
+        downloaded[asset["kind"]] = blob.content
+
+    # AI outputs are structurally sound. The fixture's audio is a sine tone,
+    # so the transcript is expected to be empty — the pipeline must treat
+    # speechless audio as success, not failure.
+    transcript = json.loads(downloaded["transcript"])
+    assert set(transcript) >= {"language", "text", "segments", "duration_seconds"}
+    assert isinstance(transcript["segments"], list)
+    assert downloaded["captions"].decode("utf-8").startswith("WEBVTT")
+    assert isinstance(json.loads(downloaded["highlights"]), list)
 
 
 @requires_ffmpeg

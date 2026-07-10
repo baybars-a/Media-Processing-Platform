@@ -115,9 +115,13 @@ services:
     <<: *worker
     command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "media,default", "--loglevel=INFO", "--concurrency=2"]
 
+  # concurrency=1 bounds memory to one Whisper model instance; the model cache
+  # volume survives restarts so the download happens once.
   worker-transcription:
     <<: *worker
     command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "transcription", "--loglevel=INFO", "--concurrency=1"]
+    volumes:
+      - whisper-models:/home/app/.cache
 
   worker-analysis:
     <<: *worker
@@ -126,3 +130,4 @@ services:
 volumes:
   postgres-data:
   minio-data:
+  whisper-models:

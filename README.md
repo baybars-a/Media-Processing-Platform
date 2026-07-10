@@ -110,19 +110,24 @@ overwrite, not duplicate (ADR-0002/0004).
 | 1 — Foundation (architecture & design) | ✅ complete |
 | 2 — Distributed processing skeleton (API, queue, workers, DAG, auth, CI) | ✅ complete |
 | 3 — Video processing (ffmpeg pipeline, assets, fault-tolerance demo) | ✅ complete |
-| 4 — AI integration (Whisper, captions, highlights) | ⏳ next |
-| 5 — Scalability & resilience | — |
+| 4 — AI integration (Whisper transcription, WebVTT captions, highlights) | ✅ complete |
+| 5 — Scalability & resilience | ⏳ next |
 | 6 — Observability (Prometheus/Grafana) | — |
 | 7 — Kubernetes | — |
 | 8 — Frontend & polish | — |
 
-The pipeline today: `probe` validates the untrusted upload (ffprobe) and
-records duration; `transcode` produces browser-ready H.264 720p
-(`+faststart`); `thumbnail` grabs a frame at 10%; `extract_audio` emits
-16 kHz mono WAV — deliberately Whisper-ready for Milestone 4. Every produced
-asset is a DB row pointing at object storage, downloadable via presigned URL
-(`GET /v1/assets/{id}/download`). Transcription/captions/highlights are still
-placeholders behind the same processor contract.
+The full pipeline: `probe` validates the untrusted upload (ffprobe) and
+records duration → `transcode` (browser-ready H.264 720p `+faststart`) ∥
+`thumbnail` ∥ `extract_audio` (16 kHz mono WAV) → `transcribe`
+(**faster-whisper**, int8 on CPU, VAD-filtered; the model loads once per
+worker process and caches in a named volume) → `generate_captions` (WebVTT
+from transcript segments) ∥ `detect_highlights` (transparent heuristics:
+speech density, punctuation energy, emphasis vocabulary → merged, clamped
+clip windows with scores and reasons). Every asset is a DB row pointing at
+object storage, downloadable via presigned URL. A silent video yields an
+empty transcript and *succeeds* — speechless audio is a valid outcome, not a
+failure. Highlight detection is heuristic by design (roadmap: swap in ML
+behind the same processor contract when justified).
 
 ## Stack
 

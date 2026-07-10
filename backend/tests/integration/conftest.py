@@ -49,6 +49,8 @@ def infra() -> Iterator[dict[str, str]]:
             "JWT_SECRET": "integration-test-secret-0123456789abcdef",
             "ENVIRONMENT": "test",
             "LOG_JSON": "false",
+            # tiny keeps the Whisper download/inference fast in tests and CI.
+            "WHISPER_MODEL_SIZE": "tiny",
         }
         os.environ.update(env)
 

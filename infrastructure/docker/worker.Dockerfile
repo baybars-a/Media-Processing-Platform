@@ -21,7 +21,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-RUN groupadd --system app && useradd --system --gid app app
+# Whisper model downloads cache under ~/.cache (mounted as a named volume in
+# compose so models survive restarts). The dir must exist app-owned in the
+# image: Docker seeds a fresh named volume from the image path's ownership —
+# without this the mountpoint appears root-owned and the non-root worker
+# gets EACCES on first model download.
+RUN groupadd --system app && useradd --system --create-home --gid app app \
+    && mkdir -p /home/app/.cache && chown -R app:app /home/app/.cache
 WORKDIR /app
 COPY --from=builder --chown=app:app /app /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1

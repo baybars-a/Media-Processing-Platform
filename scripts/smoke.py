@@ -10,6 +10,7 @@ Usage: python scripts/smoke.py [--api http://localhost:8000]
 """
 
 import argparse
+import json
 import sys
 import time
 import uuid
@@ -84,12 +85,24 @@ def main() -> int:
     print(f"video ready, probed duration: {video['duration_seconds']}s")
 
     assets = client.get(f"/v1/videos/{video_id}/assets", headers=headers).json()
+    blobs: dict[str, bytes] = {}
     for asset in assets:
         dl = client.get(f"/v1/assets/{asset['id']}/download", headers=headers).json()
         blob = httpx.get(dl["download_url"], timeout=60)
         assert blob.status_code == 200 and len(blob.content) == asset["size_bytes"]
+        blobs[asset["kind"]] = blob.content
         print(f"  asset {asset['kind']:<17} {asset['size_bytes']:>9} bytes  downloaded OK")
-    assert {a["kind"] for a in assets} == {"compressed_video", "thumbnail", "audio"}
+    assert {a["kind"] for a in assets} == {
+        "compressed_video", "thumbnail", "audio", "transcript", "captions", "highlights",
+    }
+    transcript = json.loads(blobs["transcript"])
+    print(
+        f"transcript: language={transcript['language']}, "
+        f"{len(transcript['segments'])} segments "
+        "(sine-tone fixture => empty speech is expected)"
+    )
+    print(f"captions head: {blobs['captions'].decode('utf-8').splitlines()[0]}")
+    print(f"highlights: {len(json.loads(blobs['highlights']))} detected")
 
     print("\n--- act 2: a corrupt file ---")
     bad_id = upload(client, headers, b"\x00" * 4096, "garbage.mp4")
