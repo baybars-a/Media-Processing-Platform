@@ -103,6 +103,16 @@ the visibility timeout; the redelivery *takes over* the still-`RUNNING` task
 row (bounded by `max_attempts`); deterministic output keys make the re-run
 overwrite, not duplicate (ADR-0002/0004).
 
+The rest of the failure story (Milestone 5): a beat-scheduled
+**reconciliation sweep** re-dispatches tasks whose broker message was lost
+entirely (crash between commit and enqueue, Redis wipe) — the queue is lossy
+transport over a durable PostgreSQL ledger. Failed tasks surface in a
+**dead-letter view** (`GET /v1/jobs/dead-letters`); replay is a fresh job
+(`POST /v1/videos/{id}/jobs`). Jobs are **cancellable** (cooperative:
+in-flight work finishes, nothing new dispatches, the upload becomes
+re-runnable), acceptance is bounded per user (**429** over the cap), and
+abandoned uploads expire automatically.
+
 ## Status
 
 | Milestone | State |
@@ -111,8 +121,8 @@ overwrite, not duplicate (ADR-0002/0004).
 | 2 — Distributed processing skeleton (API, queue, workers, DAG, auth, CI) | ✅ complete |
 | 3 — Video processing (ffmpeg pipeline, assets, fault-tolerance demo) | ✅ complete |
 | 4 — AI integration (Whisper transcription, WebVTT captions, highlights) | ✅ complete |
-| 5 — Scalability & resilience | ⏳ next |
-| 6 — Observability (Prometheus/Grafana) | — |
+| 5 — Scalability & resilience (reconciliation, DLQ view, cancel/re-run, back-pressure) | ✅ complete |
+| 6 — Observability (Prometheus/Grafana) | ⏳ next |
 | 7 — Kubernetes | — |
 | 8 — Frontend & polish | — |
 

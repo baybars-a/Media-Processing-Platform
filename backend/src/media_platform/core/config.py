@@ -51,6 +51,25 @@ class Settings(BaseSettings):
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
 
+    # Back-pressure: bound acceptance before shedding load (queue-design.md).
+    max_active_jobs_per_user: int = 5
+
+    # Reconciliation sweep (ADR-0006 gap): a QUEUED row this old with no
+    # worker claim means its message was lost — re-enqueue it. A RUNNING row
+    # is only presumed lost well after the visibility timeout would have
+    # redelivered it (i.e. the message itself is gone, e.g. Redis wipe).
+    reconcile_interval_seconds: int = 60
+    stuck_queued_seconds: int = 300
+    stuck_running_grace_seconds: int = 600  # added on top of the visibility timeout
+
+    # pending_upload videos older than this were abandoned mid-upload.
+    upload_expiry_seconds: int = 24 * 60 * 60
+    upload_expiry_interval_seconds: int = 600
+
+    @property
+    def stuck_running_seconds(self) -> int:
+        return self.celery_visibility_timeout_seconds + self.stuck_running_grace_seconds
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -90,6 +90,28 @@ def complete_upload(
     return JobCreatedResponse(job_id=job.id, status=job.status)
 
 
+@router.post(
+    "/{video_id}/jobs",
+    response_model=JobCreatedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def rerun_pipeline(
+    video_id: UUID,
+    user: CurrentUserDep,
+    uploads: UploadServiceDep,
+    jobs: JobServiceDep,
+    db: DbDep,
+    queue: TaskQueueDep,
+) -> JobCreatedResponse:
+    """Re-run processing for an uploaded/ready/failed video — this is also the
+    dead-letter replay path. 409 while a job is active, 429 over the cap."""
+    video = uploads.get_owned_video(owner=user, video_id=video_id)
+    job, dispatches = jobs.create_job_for_video(video)
+    db.commit()
+    enqueue_all(queue, dispatches)
+    return JobCreatedResponse(job_id=job.id, status=job.status)
+
+
 @router.get("/{video_id}/jobs", response_model=list[JobRead])
 def list_jobs_for_video(
     video_id: UUID, user: CurrentUserDep, uploads: UploadServiceDep

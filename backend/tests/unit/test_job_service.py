@@ -93,10 +93,19 @@ class TestFailurePath:
         assert statuses[TaskName.GENERATE_CAPTIONS] is TaskStatus.CANCELLED
         assert statuses[TaskName.DETECT_HIGHLIGHTS] is TaskStatus.CANCELLED
         assert job.status is JobStatus.FAILED
-        assert uploaded_video.status is VideoStatus.FAILED
 
-        # Parallel branches already dispatched are untouched: they may still run.
+        # Parallel branches already dispatched are untouched: they may still
+        # run — and until they settle, the video is not stamped failed.
         assert statuses[TaskName.TRANSCODE] is TaskStatus.QUEUED
+        assert uploaded_video.status is VideoStatus.PROCESSING
+
+        # Once the surviving branches settle, the video reflects the failure.
+        for name in (TaskName.TRANSCODE, TaskName.THUMBNAIL):
+            task = next(t for t in job.tasks if t.name is name)
+            svc.start_task(task.id)
+            svc.complete_task(task.id)
+        assert uploaded_video.status is VideoStatus.FAILED
+        assert job.finished_at is not None
 
     def test_retry_until_exhausted(self, session: Session, uploaded_video: Video) -> None:
         svc = JobService(session)

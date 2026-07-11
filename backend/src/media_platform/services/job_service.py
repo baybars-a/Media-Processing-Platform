@@ -11,12 +11,13 @@ the inverse (message without a committed row) by ack-and-drop.
 """
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from media_platform.core.config import get_settings
 from media_platform.db.base import utcnow
 from media_platform.models.asset import Asset
 from media_platform.models.enums import AssetKind, JobStatus, TaskName, TaskStatus, VideoStatus
@@ -24,7 +25,11 @@ from media_platform.models.job import Job
 from media_platform.models.task import Task
 from media_platform.models.video import Video
 from media_platform.services import pipeline
-from media_platform.services.exceptions import InvalidStateError, NotFoundError
+from media_platform.services.exceptions import (
+    InvalidStateError,
+    NotFoundError,
+    TooManyActiveJobsError,
+)
 from media_platform.services.pipeline import TaskDispatch
 from media_platform.services.state_machine import (
     TERMINAL_TASK_STATUSES,
@@ -50,11 +55,12 @@ class AssetOutput:
 class JobService:
     session: Session
 
+    # Re-runnable states: never processed, done (reprocess), or failed (retry).
+    _STARTABLE_VIDEO_STATUSES = (VideoStatus.UPLOADED, VideoStatus.READY, VideoStatus.FAILED)
+
     def create_job_for_video(self, video: Video) -> tuple[Job, list[TaskDispatch]]:
-        if video.status is not VideoStatus.UPLOADED:
-            raise InvalidStateError(
-                f"video must be 'uploaded' to start processing, is '{video.status.value}'"
-            )
+        if video.status not in self._STARTABLE_VIDEO_STATUSES:
+            raise InvalidStateError(f"video cannot be processed while '{video.status.value}'")
         active = self.session.scalars(
             select(Job).where(
                 Job.video_id == video.id,
@@ -63,6 +69,21 @@ class JobService:
         ).first()
         if active is not None:
             raise InvalidStateError(f"job {active.id} is already active for this video")
+
+        active_for_user = self.session.scalar(
+            select(func.count())
+            .select_from(Job)
+            .join(Video, Job.video_id == Video.id)
+            .where(
+                Video.owner_id == video.owner_id,
+                Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+            )
+        )
+        cap = get_settings().max_active_jobs_per_user
+        if active_for_user is not None and active_for_user >= cap:
+            raise TooManyActiveJobsError(
+                f"limit of {cap} active jobs reached; wait for one to finish"
+            )
 
         job = Job(video_id=video.id, pipeline_version=pipeline.PIPELINE_VERSION)
         self.session.add(job)
@@ -77,6 +98,25 @@ class JobService:
         job = self.session.get(Job, job_id)
         if job is None:
             raise NotFoundError(f"job {job_id} does not exist")
+        return job
+
+    def cancel_job(self, job_id: UUID) -> Job:
+        """Cooperative cancellation: PENDING/QUEUED tasks cancel now; a
+        RUNNING task finishes its work but unblocks nothing (its completion
+        finds no PENDING survivors to dispatch), and in-flight messages for
+        cancelled rows are dropped by start_task. The job settles as
+        CANCELLED and the video returns to 'uploaded' for a re-run."""
+        job = self.session.scalars(
+            select(Job).where(Job.id == job_id).with_for_update()
+        ).one_or_none()
+        if job is None:
+            raise NotFoundError(f"job {job_id} does not exist")
+        if job.status not in (JobStatus.QUEUED, JobStatus.RUNNING):
+            raise InvalidStateError(f"job is already '{job.status.value}'")
+        for task in job.tasks:
+            if task.status in (TaskStatus.PENDING, TaskStatus.QUEUED):
+                transition_task(task, TaskStatus.CANCELLED)
+        self._refresh_job(job)
         return job
 
     # -- worker-side transitions ------------------------------------------------
@@ -244,17 +284,25 @@ class JobService:
         self._refresh_job(job)
         return dispatches
 
+    _VIDEO_STATUS_FOR_SETTLED_JOB: ClassVar[dict[JobStatus, VideoStatus]] = {
+        JobStatus.SUCCEEDED: VideoStatus.READY,
+        JobStatus.FAILED: VideoStatus.FAILED,
+        # Cancelled processing leaves a perfectly good upload: re-runnable.
+        JobStatus.CANCELLED: VideoStatus.UPLOADED,
+    }
+
     def _refresh_job(self, job: Job) -> Job:
         """Recompute derived job (and video) status in the same transaction as
         the task transition that triggered it (ADR-0004). Caller must hold the
-        job row lock (_locked_task_and_job) except during initial job creation."""
+        job row lock (_locked_task_and_job) except during initial job creation.
+
+        The video's status changes only when the job SETTLES (no task can
+        still make progress) — a job that turns FAILED/CANCELLED while a
+        parallel branch is mid-flight must not stamp the video early."""
         statuses = [t.status for t in job.tasks]
         job.status = derive_job_status(statuses)
-        if job.status in (JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED):
-            if job_is_settled(statuses) and job.finished_at is None:
+        if job.status in self._VIDEO_STATUS_FOR_SETTLED_JOB and job_is_settled(statuses):
+            if job.finished_at is None:
                 job.finished_at = utcnow()
-            video = job.video
-            video.status = (
-                VideoStatus.READY if job.status is JobStatus.SUCCEEDED else VideoStatus.FAILED
-            )
+            job.video.status = self._VIDEO_STATUS_FOR_SETTLED_JOB[job.status]
         return job

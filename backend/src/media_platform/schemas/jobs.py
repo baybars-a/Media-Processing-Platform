@@ -57,3 +57,12 @@ class JobRead(BaseModel):
 class JobCreatedResponse(BaseModel):
     job_id: UUID
     status: JobStatus
+
+
+class DeadLetterRead(BaseModel):
+    job_id: UUID
+    video_id: UUID
+    task_name: TaskName
+    attempts: int
+    error: str | None
+    failed_at: datetime | None

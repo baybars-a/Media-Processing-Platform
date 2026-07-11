@@ -33,17 +33,30 @@ def create_celery_app() -> Celery:
         task_routes={
             pipeline.celery_task_name(name): {"queue": queue}
             for name, queue in pipeline.QUEUE_FOR_TASK.items()
-        },
+        }
+        | {"maintenance.*": {"queue": "default"}},
         task_default_queue="default",
         timezone="UTC",
         worker_hijack_root_logger=False,
+        # Housekeeping cadence (Celery beat runs as its own deployment).
+        beat_schedule={
+            "reconcile-stuck-tasks": {
+                "task": "maintenance.reconcile_stuck_tasks",
+                "schedule": settings.reconcile_interval_seconds,
+            },
+            "expire-stale-uploads": {
+                "task": "maintenance.expire_stale_uploads",
+                "schedule": settings.upload_expiry_interval_seconds,
+            },
+        },
     )
     return app
 
 
 celery_app = create_celery_app()
 
-# Registers the pipeline tasks on celery_app (import has side effects by design).
+# Registers tasks on celery_app (imports have side effects by design).
+import media_platform.worker.tasks.maintenance  # noqa: E402
 import media_platform.worker.tasks.pipeline_tasks  # noqa: E402,F401
 
 

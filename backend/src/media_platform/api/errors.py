@@ -14,6 +14,7 @@ from media_platform.services.exceptions import (
     InvalidStateError,
     NotFoundError,
     NotOwnerError,
+    TooManyActiveJobsError,
     UploadValidationError,
 )
 
@@ -26,6 +27,7 @@ _STATUS_FOR_ERROR: list[tuple[type[DomainError], int]] = [
     (NotFoundError, status.HTTP_404_NOT_FOUND),
     (NotOwnerError, status.HTTP_403_FORBIDDEN),
     (UploadValidationError, status.HTTP_422_UNPROCESSABLE_ENTITY),
+    (TooManyActiveJobsError, status.HTTP_429_TOO_MANY_REQUESTS),
     (InvalidStateError, status.HTTP_409_CONFLICT),
 ]
 

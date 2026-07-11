@@ -64,8 +64,21 @@ extract_audio → transcribe → generate_captions | detect_highlights (parallel
   video (permanent) fails immediately to `failed` — retrying it three times
   wastes worker-minutes; a storage timeout (transient) retries.
 - Retry exhaustion → task row `failed` with the error recorded → job `failed`.
-  Milestone 5 adds a dead-letter queue: exhausted tasks' payloads are copied to
-  a `dead_letter` queue/table for inspection and manual replay.
+
+## Dead letters (revised in Milestone 5)
+
+There is deliberately **no separate DLQ table or queue**: the `tasks` table is
+already the dead-letter ledger — a `failed` row carries the error, attempts,
+and timestamps, indexed by status. A separate copy would be state to keep
+consistent with no new information. Concretely:
+
+- **Inspect**: `GET /v1/jobs/dead-letters` — the caller's permanently failed
+  tasks, newest first.
+- **Replay**: `POST /v1/videos/{id}/jobs` — a *new job* over the same upload.
+  Terminal task rows are immutable history; replay is never a backdoor
+  transition out of `failed`.
+- **Poison safety**: the runner catches all processor exceptions, so a poison
+  message is failed-and-acked exactly once — it cannot loop.
 
 ## Failure and recovery matrix
 
@@ -73,7 +86,7 @@ extract_audio → transcribe → generate_captions | detect_highlights (parallel
 |---|---|
 | Worker process crashes mid-task | Unacked message redelivered (acks_late); idempotent re-execution converges |
 | Worker node dies | Same as above once visibility timeout lapses |
-| Redis restarts (in-flight loss) | Reconciliation sweep (Milestone 5, on `default` queue) finds rows stuck in `queued`/`running` past a deadline via the `tasks(status, queued_at)` index and re-enqueues them — queue is lossy transport over a durable ledger (ADR-0002) |
+| Redis restarts (in-flight loss) | Reconciliation sweep (implemented in M5: `maintenance.reconcile_stuck_tasks`, every 60s via beat on `default`) finds rows stuck in `queued`/`running` past their deadlines and re-dispatches; duplicate-drop/takeover semantics make re-dispatch safe even when the original message survived — queue is lossy transport over a durable ledger (ADR-0002) |
 | Poison message (task always crashes) | Retries exhaust → `failed` → DLQ; never blocks the queue for other jobs |
 | Downstream of a failed task | Chain halts; unreached tasks stay `pending`; job is `failed` with the precise failing step visible in the API |
 

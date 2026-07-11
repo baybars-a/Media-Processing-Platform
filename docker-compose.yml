@@ -26,6 +26,10 @@ x-worker: &worker
     context: ./backend
     dockerfile: ../infrastructure/docker/worker.Dockerfile
   environment: *backend-env
+  # Graceful shutdown: SIGTERM triggers Celery's warm shutdown (finish
+  # in-flight tasks, stop consuming). Only after this grace does Docker
+  # SIGKILL — and even then, acks_late + takeover recovers the task.
+  stop_grace_period: 45s
   depends_on:
     migrate:
       condition: service_completed_successfully
@@ -126,6 +130,12 @@ services:
   worker-analysis:
     <<: *worker
     command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "analysis", "--loglevel=INFO", "--concurrency=2"]
+
+  # Schedules the housekeeping sweeps (reconciliation, upload expiry).
+  # Exactly one beat instance per deployment — it produces, never consumes.
+  beat:
+    <<: *worker
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
 
 volumes:
   postgres-data:

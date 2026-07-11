@@ -36,6 +36,12 @@ class EmailAlreadyRegisteredError(DomainError):
     code = "email_already_registered"
 
 
+class TooManyActiveJobsError(DomainError):
+    """Back-pressure: the caller has hit their active-job cap (HTTP 429)."""
+
+    code = "too_many_active_jobs"
+
+
 class InvalidCredentialsError(DomainError):
     code = "invalid_credentials"
 
