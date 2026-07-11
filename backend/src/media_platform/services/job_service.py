@@ -100,6 +100,17 @@ class JobService:
             raise NotFoundError(f"job {job_id} does not exist")
         return job
 
+    def resync_job(self, job_id: UUID) -> Job:
+        """Recompute a job's derived status from its tasks, under the job
+        lock. Used by the consistency-repair sweep for rows whose stored
+        status disagrees with their tasks (e.g. written before a bug fix)."""
+        job = self.session.scalars(
+            select(Job).where(Job.id == job_id).with_for_update()
+        ).one_or_none()
+        if job is None:
+            raise NotFoundError(f"job {job_id} does not exist")
+        return self._refresh_job(job)
+
     def cancel_job(self, job_id: UUID) -> Job:
         """Cooperative cancellation: PENDING/QUEUED tasks cancel now; a
         RUNNING task finishes its work but unblocks nothing (its completion

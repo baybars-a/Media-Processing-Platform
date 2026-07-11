@@ -241,3 +241,32 @@ class TestUploadExpiry:
         session.flush()
         assert MaintenanceService(session).expire_stale_uploads() == 0
         assert uploaded_video.deleted_at is None
+
+
+class TestSettledJobRepair:
+    def test_zombie_job_is_resynced(self, session: Session, uploaded_video: Video) -> None:
+        """A job stuck 'running' with all tasks succeeded (pre-fix data) is
+        healed to succeeded, settling the video too."""
+        svc = JobService(session)
+        job, dispatches = svc.create_job_for_video(uploaded_video)
+        frontier = list(dispatches)
+        while frontier:
+            d = frontier.pop(0)
+            svc.start_task(d.task_row_id)
+            frontier.extend(svc.complete_task(d.task_row_id))
+        # Forge the historical corruption.
+        job.status = JobStatus.RUNNING
+        job.finished_at = None
+        uploaded_video.status = VideoStatus.PROCESSING
+        session.flush()
+
+        assert MaintenanceService(session).repair_settled_jobs() == 1
+        assert job.status is JobStatus.SUCCEEDED
+        assert job.finished_at is not None
+        assert uploaded_video.status is VideoStatus.READY
+
+    def test_healthy_active_jobs_are_untouched(
+        self, session: Session, uploaded_video: Video
+    ) -> None:
+        JobService(session).create_job_for_video(uploaded_video)  # probe queued
+        assert MaintenanceService(session).repair_settled_jobs() == 0

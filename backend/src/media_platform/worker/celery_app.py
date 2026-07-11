@@ -5,7 +5,7 @@ explicit per-task queue routing."""
 import logging
 
 from celery import Celery
-from celery.signals import setup_logging, worker_process_init
+from celery.signals import setup_logging, worker_process_init, worker_ready
 
 from media_platform.core.config import get_settings
 from media_platform.core.logging import configure_logging
@@ -64,6 +64,13 @@ import media_platform.worker.tasks.pipeline_tasks  # noqa: E402,F401
 def _reset_db_pool(**_: object) -> None:
     # Prefork children must not share the parent's socket-backed pool.
     dispose_engine()
+
+
+@worker_ready.connect
+def _start_metrics(**_: object) -> None:
+    from media_platform.worker.metrics import start_metrics_server
+
+    start_metrics_server()
 
 
 @setup_logging.connect

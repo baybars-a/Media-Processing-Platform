@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     upload_expiry_seconds: int = 24 * 60 * 60
     upload_expiry_interval_seconds: int = 600
 
+    # Prometheus HTTP server inside each worker process; 0 disables (tests).
+    worker_metrics_port: int = 9100
+
     @property
     def stuck_running_seconds(self) -> int:
         return self.celery_visibility_timeout_seconds + self.stuck_running_grace_seconds

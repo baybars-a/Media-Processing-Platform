@@ -1,0 +1,45 @@
+# Alert rules encode what the failure design says matters (queue-design.md).
+groups:
+  - name: media-platform
+    rules:
+      - alert: StuckTasksPresent
+        expr: platform_stuck_tasks > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Tasks stuck past reconciliation deadlines for 10m — the sweep or workers are unhealthy"
+
+      - alert: DeadLettersGrowing
+        expr: increase(platform_tasks{status="failed"}[15m]) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "Multiple permanent task failures in 15m — inspect GET /v1/jobs/dead-letters"
+
+      - alert: QueueBacklog
+        expr: platform_queue_depth > 100
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Queue {{ $labels.queue }} backlog >100 for 10m — scale that worker deployment"
+
+      - alert: ApiHighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "API 5xx rate above 5% for 5m"
+
+      - alert: ScrapeTargetDown
+        expr: up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} target {{ $labels.instance }} is not scrapable"
+
+      - alert: MetricsScrapeDegraded
+        expr: increase(platform_scrape_errors_total[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Platform collector failing against {{ $labels.source }} — metrics are partial"

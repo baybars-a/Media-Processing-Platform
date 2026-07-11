@@ -3,6 +3,7 @@ from fastapi import APIRouter, status
 from media_platform.api.deps import (
     AuthServiceDep,
     CurrentUserDep,
+    DbDep,
     SettingsDep,
     access_token_ttl,
 )
@@ -13,8 +14,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, auth: AuthServiceDep) -> UserRead:
+def register(payload: RegisterRequest, auth: AuthServiceDep, db: DbDep) -> UserRead:
     user = auth.register(email=payload.email, password=payload.password)
+    db.commit()  # before the response: the client may log in immediately
     return UserRead(id=user.id, email=user.email, created_at=user.created_at)
 
 

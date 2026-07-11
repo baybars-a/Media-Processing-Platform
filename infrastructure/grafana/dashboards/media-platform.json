@@ -1,0 +1,166 @@
+{
+  "uid": "media-platform",
+  "title": "Media Processing Platform",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    { "type": "row", "title": "Pipeline", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 } },
+    {
+      "type": "timeseries",
+      "title": "Queue depth",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 1 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        { "expr": "platform_queue_depth", "legendFormat": "{{queue}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Task p95 duration (s)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 1 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (task, le) (rate(pipeline_task_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{task}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Task executions/min by outcome",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(pipeline_task_executions_total[5m])) * 60",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Jobs by status",
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 9 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        { "expr": "platform_jobs", "legendFormat": "{{status}}", "instant": true }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Videos by status",
+      "gridPos": { "h": 6, "w": 8, "x": 8, "y": 9 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        { "expr": "platform_videos", "legendFormat": "{{status}}", "instant": true }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Success rate (jobs, all time)",
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 9 },
+      "datasource": { "uid": "prometheus" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "max": 1 }, "overrides": [] },
+      "targets": [
+        {
+          "expr": "platform_jobs{status=\"succeeded\"} / clamp_min(sum(platform_jobs{status=~\"succeeded|failed\"}), 1)",
+          "legendFormat": "success rate",
+          "instant": true
+        }
+      ]
+    },
+    { "type": "row", "title": "API", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 } },
+    {
+      "type": "timeseries",
+      "title": "Request rate by route (req/s)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (route) (rate(http_requests_total[5m]))",
+          "legendFormat": "{{route}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "API p95 latency (s)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "5xx rate",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum(rate(http_requests_total{status=~\"5..\"}[5m]))",
+          "legendFormat": "5xx/s"
+        }
+      ]
+    },
+    { "type": "row", "title": "Reliability", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 } },
+    {
+      "type": "stat",
+      "title": "Stuck tasks",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 25 },
+      "datasource": { "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [{ "expr": "platform_stuck_tasks", "instant": true }]
+    },
+    {
+      "type": "stat",
+      "title": "Dead letters (failed tasks)",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 25 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        { "expr": "platform_tasks{status=\"failed\"}", "instant": true }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Reconciliation re-dispatches",
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 25 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "increase(pipeline_reconciled_tasks_total[15m])",
+          "legendFormat": "re-dispatched (15m)"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Metrics scrape errors",
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 25 },
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "increase(platform_scrape_errors_total[15m])",
+          "legendFormat": "{{source}}"
+        }
+      ]
+    }
+  ]
+}

@@ -60,4 +60,6 @@ def get_job(job_id: UUID, user: CurrentUserDep, jobs: JobServiceDep, db: DbDep) 
 @router.post("/{job_id}/cancel", response_model=JobRead)
 def cancel_job(job_id: UUID, user: CurrentUserDep, jobs: JobServiceDep, db: DbDep) -> JobRead:
     _owned_job(job_id, user.id, jobs, db)
-    return JobRead.from_job(jobs.cancel_job(job_id))
+    cancelled = JobRead.from_job(jobs.cancel_job(job_id))
+    db.commit()
+    return cancelled

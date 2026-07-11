@@ -88,6 +88,35 @@ class MaintenanceService:
             )
         return dispatches
 
+    def repair_settled_jobs(self) -> int:
+        """Fix jobs whose stored status disagrees with their tasks: still
+        'queued'/'running' although every task is terminal. Normal operation
+        never produces this (status updates share the task's transaction,
+        ADR-0004) — it exists to heal rows written by since-fixed bugs, found
+        in practice when the Milestone 6 dashboard surfaced a zombie job from
+        before the Milestone 2 lock-ordering fix."""
+        from media_platform.services.job_service import JobService
+        from media_platform.services.state_machine import TERMINAL_TASK_STATUSES
+
+        inconsistent = self.session.scalars(
+            select(Job.id).where(
+                Job.status.in_([JobStatus.QUEUED, JobStatus.RUNNING]),
+                ~select(Task.id)
+                .where(Task.job_id == Job.id, Task.status.not_in(TERMINAL_TASK_STATUSES))
+                .exists(),
+                select(Task.id).where(Task.job_id == Job.id).exists(),
+            )
+        ).all()
+        job_service = JobService(self.session)
+        for job_id in inconsistent:
+            repaired = job_service.resync_job(job_id)
+            logger.warning(
+                "repaired_inconsistent_job",
+                job_id=str(job_id),
+                new_status=repaired.status.value,
+            )
+        return len(inconsistent)
+
     def expire_stale_uploads(self, now: datetime | None = None) -> int:
         """Soft-delete videos whose presigned upload was never completed.
         The client vanished; the row (and any partial object) is garbage."""

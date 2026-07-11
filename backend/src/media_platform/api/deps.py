@@ -25,17 +25,17 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
 def get_db() -> Iterator[Session]:
-    """Session per request: commit on success, rollback on any exception.
-    Routes that must enqueue after commit call session.commit() explicitly
-    first; the commit here is then a no-op."""
+    """Session per request. Mutating routes COMMIT EXPLICITLY before
+    returning — never here. Yield-dependency teardown runs after the response
+    has been sent, so committing here lets a fast client observe the response
+    and issue a follow-up request before the data is committed (a
+    read-your-writes race we hit live: register 201, then login 401).
+    Teardown only rolls back whatever a route failed to commit."""
     session = get_session_factory()()
     try:
         yield session
-        session.commit()
-    except BaseException:
-        session.rollback()
-        raise
     finally:
+        session.rollback()
         session.close()
 
 

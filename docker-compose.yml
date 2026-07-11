@@ -115,27 +115,58 @@ services:
 
   # One worker deployment per queue — the same image, scaled independently
   # (ADR-0001). `default` rides with media until housekeeping tasks exist.
+  # --pool=threads everywhere: the heavy work happens in ffmpeg subprocesses
+  # and CTranslate2 native code (both GIL-releasing); the Python layer is
+  # orchestration. It also keeps Prometheus counters in the same process as
+  # the worker's metrics server — prefork children would need
+  # PROMETHEUS_MULTIPROC_DIR plumbing for no workload benefit.
   worker-media:
     <<: *worker
-    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "media,default", "--loglevel=INFO", "--concurrency=2"]
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "media,default", "--loglevel=INFO", "--pool=threads", "--concurrency=2"]
 
   # concurrency=1 bounds memory to one Whisper model instance; the model cache
   # volume survives restarts so the download happens once.
   worker-transcription:
     <<: *worker
-    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "transcription", "--loglevel=INFO", "--concurrency=1"]
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "transcription", "--loglevel=INFO", "--pool=threads", "--concurrency=1"]
     volumes:
       - whisper-models:/home/app/.cache
 
   worker-analysis:
     <<: *worker
-    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "analysis", "--loglevel=INFO", "--concurrency=2"]
+    command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "analysis", "--loglevel=INFO", "--pool=threads", "--concurrency=2"]
 
   # Schedules the housekeeping sweeps (reconciliation, upload expiry).
   # Exactly one beat instance per deployment — it produces, never consumes.
   beat:
     <<: *worker
     command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - api
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin # dev-only
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
 
 volumes:
   postgres-data:

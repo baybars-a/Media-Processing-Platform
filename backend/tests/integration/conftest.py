@@ -51,6 +51,8 @@ def infra() -> Iterator[dict[str, str]]:
             "LOG_JSON": "false",
             # tiny keeps the Whisper download/inference fast in tests and CI.
             "WHISPER_MODEL_SIZE": "tiny",
+            # No per-worker HTTP metrics server in tests (port collisions).
+            "WORKER_METRICS_PORT": "0",
         }
         os.environ.update(env)
 

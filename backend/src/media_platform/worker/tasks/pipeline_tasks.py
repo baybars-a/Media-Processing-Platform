@@ -15,6 +15,7 @@ by key design, never duplicated.
 """
 
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -30,6 +31,7 @@ from media_platform.services.job_service import AssetOutput, JobService
 from media_platform.storage import keys
 from media_platform.storage.object_storage import get_object_storage
 from media_platform.worker.celery_app import celery_app
+from media_platform.worker.metrics import TASK_DURATION, TASK_EXECUTIONS
 from media_platform.worker.processors import PROCESSORS
 from media_platform.worker.processors.contract import ProcessorInput, ProcessorResult
 from media_platform.worker.queueing import CeleryTaskQueue, enqueue_all
@@ -90,10 +92,12 @@ def _run(celery_self: Any, name: TaskName, task_row_id: str) -> None:
         claimed = _claim(row_id)
         if claimed is None:
             logger.warning("task_claim_dropped")  # missing, duplicate, or dead-takeover
+            TASK_EXECUTIONS.labels(task=name.value, outcome="dropped").inc()
             return
         attempt, video_id, raw_key, content_type = claimed
         structlog.contextvars.bind_contextvars(video_id=str(video_id), attempt=attempt)
         logger.info("task_started")
+        started = time.perf_counter()
 
         try:
             result, outputs = _execute(name, video_id, raw_key, content_type)
@@ -101,14 +105,17 @@ def _run(celery_self: Any, name: TaskName, task_row_id: str) -> None:
             with session_scope() as session:
                 should_retry = JobService(session).retry_task(row_id, str(exc))
             if should_retry:
+                TASK_EXECUTIONS.labels(task=name.value, outcome="retried").inc()
                 backoff = _RETRY_BACKOFF_SECONDS[min(attempt - 1, len(_RETRY_BACKOFF_SECONDS) - 1)]
                 logger.warning("task_retrying", error=str(exc), countdown=backoff)
                 raise celery_self.retry(exc=exc, countdown=backoff, max_retries=None) from exc
+            TASK_EXECUTIONS.labels(task=name.value, outcome="failed").inc()
             logger.error("task_failed_retries_exhausted", error=str(exc))
             return
         except Exception as exc:
             with session_scope() as session:
                 JobService(session).fail_task(row_id, f"{type(exc).__name__}: {exc}")
+            TASK_EXECUTIONS.labels(task=name.value, outcome="failed").inc()
             logger.exception("task_failed_permanently")
             return
 
@@ -118,6 +125,8 @@ def _run(celery_self: Any, name: TaskName, task_row_id: str) -> None:
                 outputs=outputs,
                 video_duration_seconds=result.video_duration_seconds,
             )
+        TASK_EXECUTIONS.labels(task=name.value, outcome="succeeded").inc()
+        TASK_DURATION.labels(task=name.value).observe(time.perf_counter() - started)
         # Enqueue only after the commit above; see JobService docstring.
         enqueue_all(CeleryTaskQueue(celery_app), dispatches)
         logger.info(

@@ -71,7 +71,17 @@ python scripts/smoke.py         # real video → compressed+thumbnail+audio; cor
 python scripts/chaos_demo.py    # kill a worker mid-task and watch the job recover
 ```
 
-Interactive API docs: http://localhost:8000/docs · MinIO console: http://localhost:9001
+Interactive API docs: http://localhost:8000/docs · MinIO console:
+http://localhost:9001 · Prometheus: http://localhost:9090 · Grafana dashboard:
+http://localhost:3000/d/media-platform (anonymous viewer enabled in dev)
+
+**Observability**: the API serves `/metrics` (request rate/latency by route
+template plus platform gauges computed at scrape time from Redis queue depths
+and the PostgreSQL ledger — jobs/tasks/videos by status, stuck-task count);
+each worker serves its own `:9100` (task duration histograms, executions by
+outcome, sweep counters). The Grafana dashboard and Prometheus alert rules
+(stuck tasks, dead-letter growth, queue backlog, API 5xx rate, dead targets)
+are committed under [infrastructure/](infrastructure/) — dashboards as code.
 
 Default ports taken? Host ports are parameterized:
 `API_PORT=18000 MINIO_PORT=19000 docker compose up -d --wait`, then
@@ -122,8 +132,8 @@ abandoned uploads expire automatically.
 | 3 — Video processing (ffmpeg pipeline, assets, fault-tolerance demo) | ✅ complete |
 | 4 — AI integration (Whisper transcription, WebVTT captions, highlights) | ✅ complete |
 | 5 — Scalability & resilience (reconciliation, DLQ view, cancel/re-run, back-pressure) | ✅ complete |
-| 6 — Observability (Prometheus/Grafana) | ⏳ next |
-| 7 — Kubernetes | — |
+| 6 — Observability (Prometheus, Grafana dashboard + alerts as code) | ✅ complete |
+| 7 — Kubernetes | ⏳ next |
 | 8 — Frontend & polish | — |
 
 The full pipeline: `probe` validates the untrusted upload (ffprobe) and

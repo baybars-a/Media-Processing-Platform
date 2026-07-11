@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI, Request, Response
 
-from media_platform.api import health, v1
+from media_platform.api import health, metrics, v1
 from media_platform.api.errors import register_error_handlers
 from media_platform.core.config import get_settings
 from media_platform.core.logging import configure_logging, get_logger
@@ -55,8 +55,11 @@ def create_app() -> FastAPI:
         )
         return response
 
+    app.middleware("http")(metrics.http_metrics_middleware)
+
     register_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(metrics.router)
     app.include_router(v1.router)
     return app
 

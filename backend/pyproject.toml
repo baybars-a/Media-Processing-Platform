@@ -14,6 +14,7 @@ dependencies = [
     "structlog>=24.1",
     "argon2-cffi>=23.1",
     "pyjwt>=2.8",
+    "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]
