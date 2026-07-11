@@ -133,8 +133,15 @@ abandoned uploads expire automatically.
 | 4 — AI integration (Whisper transcription, WebVTT captions, highlights) | ✅ complete |
 | 5 — Scalability & resilience (reconciliation, DLQ view, cancel/re-run, back-pressure) | ✅ complete |
 | 6 — Observability (Prometheus, Grafana dashboard + alerts as code) | ✅ complete |
-| 7 — Kubernetes | ⏳ next |
-| 8 — Frontend & polish | — |
+| 7 — Kubernetes (manifests, probes, HPA/KEDA, verified on kind incl. pod-kill chaos) | ✅ complete |
+| 8 — Frontend & polish | ⏳ next |
+
+Kubernetes deployment: `kubectl apply -k infrastructure/kubernetes` — see the
+[runbook](docs/kubernetes.md) for the kind quickstart, the topology table, and
+the two pod-kill drills (SIGTERM → graceful shutdown finishes in-flight work;
+SIGKILL → takeover on attempt 2). Worker autoscaling keys on **queue depth**
+via KEDA (`infrastructure/kubernetes/optional/`), not CPU — a backlogged idle
+queue shows low CPU exactly when you need replicas.
 
 The full pipeline: `probe` validates the untrusted upload (ffprobe) and
 records duration → `transcode` (browser-ready H.264 720p `+faststart`) ∥

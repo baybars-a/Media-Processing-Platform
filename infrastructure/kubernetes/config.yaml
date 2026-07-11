@@ -1,0 +1,54 @@
+# Non-secret configuration shared by api, workers, beat, and the migrate Job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: media-platform
+data:
+  ENVIRONMENT: "dev"
+  LOG_JSON: "true"
+  REDIS_URL: "redis://redis:6379/0"
+  OBJECT_STORAGE_ENDPOINT: "http://minio:9000"
+  # Presigned URLs are opened by the user's browser: must be host-reachable.
+  # kind maps NodePort 30900 -> host 29000 (see kind-cluster.yaml).
+  OBJECT_STORAGE_PUBLIC_ENDPOINT: "http://localhost:29000"
+  OBJECT_STORAGE_BUCKET: "media"
+  OBJECT_STORAGE_CREATE_BUCKET: "true"
+  # Short redelivery clock for demos; production raises this well above the
+  # longest legitimate task.
+  CELERY_VISIBILITY_TIMEOUT_SECONDS: "60"
+  WORKER_METRICS_PORT: "9100"
+  # Mounted into every app pod's initContainer: gate on the schema existing
+  # (the db-migrate Job owns migrations; replicas must not race it).
+  wait_for_schema.py: |
+    import time
+    from sqlalchemy import create_engine, text
+    from media_platform.core.config import get_settings
+
+    engine = create_engine(get_settings().database_url)
+    for attempt in range(120):
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1 FROM alembic_version"))
+            raise SystemExit(0)
+        except SystemExit:
+            raise
+        except Exception as exc:
+            print(f"schema not ready ({type(exc).__name__}); retrying", flush=True)
+            time.sleep(2)
+    raise SystemExit("schema never became ready")
+---
+# DEV-ONLY values, committed on purpose so the demo is one command.
+# In a real deployment this comes from ExternalSecrets/SealedSecrets/SSM —
+# never from a manifest in git.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backend-secrets
+  namespace: media-platform
+type: Opaque
+stringData:
+  DATABASE_URL: "postgresql+psycopg://postgres:postgres@postgres:5432/media_platform"
+  JWT_SECRET: "dev-only-secret-not-for-production-0000"
+  OBJECT_STORAGE_ACCESS_KEY: "minioadmin"
+  OBJECT_STORAGE_SECRET_KEY: "minioadmin"

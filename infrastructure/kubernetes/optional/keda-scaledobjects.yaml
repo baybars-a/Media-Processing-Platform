@@ -1,0 +1,61 @@
+# OPTIONAL: requires KEDA installed (https://keda.sh — `kubectl apply
+# --server-side -f https://github.com/kedacore/keda/releases/download/v2.17.2/keda-2.17.2.yaml`).
+# Not part of the default kustomization because it needs KEDA's CRDs.
+#
+# Workers scale on QUEUE DEPTH — the signal that actually means "behind".
+# KEDA's redis-lists scaler reads LLEN directly; listLength is the target
+# backlog per replica.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-media
+  namespace: media-platform
+spec:
+  scaleTargetRef:
+    name: worker-media
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  cooldownPeriod: 60
+  triggers:
+    - type: redis
+      metadata:
+        address: redis:6379
+        listName: media
+        listLength: "4"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-transcription
+  namespace: media-platform
+spec:
+  scaleTargetRef:
+    name: worker-transcription
+  minReplicaCount: 1
+  # Whisper is the memory-expensive stage; cap deliberately low.
+  maxReplicaCount: 2
+  cooldownPeriod: 120
+  triggers:
+    - type: redis
+      metadata:
+        address: redis:6379
+        listName: transcription
+        listLength: "2"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-analysis
+  namespace: media-platform
+spec:
+  scaleTargetRef:
+    name: worker-analysis
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  cooldownPeriod: 60
+  triggers:
+    - type: redis
+      metadata:
+        address: redis:6379
+        listName: analysis
+        listLength: "8"

@@ -1,0 +1,22 @@
+# For real clusters with an ingress controller (nginx shown). Local kind
+# verification uses the api-public NodePort instead — installing a controller
+# just to reach one service locally is ceremony without payoff.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  namespace: media-platform
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0" # uploads bypass us, but errors shouldn't be size-related
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: media-platform.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port: {number: 8000}

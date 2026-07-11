@@ -1,0 +1,44 @@
+# Deliberately NO persistent volume: the broker is lossy transport over the
+# durable PostgreSQL ledger (ADR-0002). If this pod dies, in-flight messages
+# are re-derived by the reconciliation sweep — persistence would add I/O cost
+# for a guarantee the architecture already provides elsewhere.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: media-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: redis}
+  template:
+    metadata:
+      labels: {app: redis}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: media-platform
+spec:
+  selector: {app: redis}
+  ports:
+    - port: 6379

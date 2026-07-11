@@ -1,0 +1,27 @@
+# API scales on CPU: request-serving load is CPU/connection shaped.
+# Requires metrics-server (installed by the runbook on kind).
+#
+# Workers deliberately have NO CPU HPA here: the correct scaling signal for a
+# queue consumer is QUEUE DEPTH, which stock HPA cannot see. See
+# optional/keda-scaledobjects.yaml for the KEDA version (native redis-lists
+# scaler) — CPU-scaling workers would thrash: an idle-but-backlogged queue
+# shows low CPU exactly when you need more replicas.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  namespace: media-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

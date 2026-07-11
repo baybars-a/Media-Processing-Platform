@@ -1,0 +1,254 @@
+﻿# One Deployment per queue: the same worker image, scaled independently
+# (ADR-0001). Probes hit the in-process metrics server (:9100) — cheap HTTP
+# instead of forking `celery inspect ping` on every probe tick.
+#
+# terminationGracePeriodSeconds 45: SIGTERM triggers Celery's warm shutdown
+# (finish in-flight tasks, stop consuming). If the kill arrives anyway,
+# acks_late + takeover (ADR-0002/0004) recovers the task on another pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-media
+  namespace: media-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: worker-media}
+  template:
+    metadata:
+      labels: {app: worker-media, tier: worker}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        - name: wait-for-schema
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/etc/platform/wait_for_schema.py"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          volumeMounts:
+            - name: platform-scripts
+              mountPath: /etc/platform
+      containers:
+        - name: worker
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "media,default", "--loglevel=INFO", "--pool=threads", "--concurrency=2"]
+          ports:
+            - containerPort: 9100
+              name: metrics
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          readinessProbe:
+            httpGet: {path: /, port: 9100}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /, port: 9100}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 1Gi}
+      volumes:
+        - name: platform-scripts
+          configMap:
+            name: backend-config
+            items:
+              - key: wait_for_schema.py
+                path: wait_for_schema.py
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-transcription
+  namespace: media-platform
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # RWO model-cache volume cannot attach to two pods
+  selector:
+    matchLabels: {app: worker-transcription}
+  template:
+    metadata:
+      labels: {app: worker-transcription, tier: worker}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        - name: wait-for-schema
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/etc/platform/wait_for_schema.py"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          volumeMounts:
+            - name: platform-scripts
+              mountPath: /etc/platform
+      containers:
+        - name: worker
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          # concurrency=1 bounds memory to one Whisper model instance.
+          command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "transcription", "--loglevel=INFO", "--pool=threads", "--concurrency=1"]
+          ports:
+            - containerPort: 9100
+              name: metrics
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          readinessProbe:
+            httpGet: {path: /, port: 9100}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /, port: 9100}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - name: model-cache
+              mountPath: /home/app/.cache
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: whisper-model-cache
+        - name: platform-scripts
+          configMap:
+            name: backend-config
+            items:
+              - key: wait_for_schema.py
+                path: wait_for_schema.py
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: whisper-model-cache
+  namespace: media-platform
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 2Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-analysis
+  namespace: media-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: worker-analysis}
+  template:
+    metadata:
+      labels: {app: worker-analysis, tier: worker}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        - name: wait-for-schema
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/etc/platform/wait_for_schema.py"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          volumeMounts:
+            - name: platform-scripts
+              mountPath: /etc/platform
+      containers:
+        - name: worker
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "worker", "-Q", "analysis", "--loglevel=INFO", "--pool=threads", "--concurrency=2"]
+          ports:
+            - containerPort: 9100
+              name: metrics
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          readinessProbe:
+            httpGet: {path: /, port: 9100}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /, port: 9100}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+      volumes:
+        - name: platform-scripts
+          configMap:
+            name: backend-config
+            items:
+              - key: wait_for_schema.py
+                path: wait_for_schema.py
+---
+# Exactly one beat: it produces schedule ticks, never consumes. No probes on
+# purpose — its failure mode is "process exits", which the restart policy
+# covers. Recreate strategy: never two schedulers, even mid-rollout.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: beat
+  namespace: media-platform
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: beat}
+  template:
+    metadata:
+      labels: {app: beat}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      initContainers:
+        - name: wait-for-schema
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/etc/platform/wait_for_schema.py"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          volumeMounts:
+            - name: platform-scripts
+              mountPath: /etc/platform
+      containers:
+        - name: beat
+          image: media-platform/worker:dev
+          imagePullPolicy: IfNotPresent
+          command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - name: platform-scripts
+          configMap:
+            name: backend-config
+            items:
+              - key: wait_for_schema.py
+                path: wait_for_schema.py

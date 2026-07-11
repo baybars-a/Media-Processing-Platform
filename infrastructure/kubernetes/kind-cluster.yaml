@@ -1,0 +1,14 @@
+# Local verification cluster. NodePorts are mapped to host ports so the
+# browser can reach the API and, critically, MinIO (presigned URLs are signed
+# for a host-reachable endpoint — ADR-0003).
+#
+#   kind create cluster --name media-platform --config infrastructure/kubernetes/kind-cluster.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080 # api-public NodePort
+        hostPort: 28080
+      - containerPort: 30900 # minio-public NodePort (presigned URLs)
+        hostPort: 29000

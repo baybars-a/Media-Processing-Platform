@@ -51,6 +51,18 @@ def make_demo_video(dest: Path) -> None:
 def main() -> int:  # noqa: PLR0915
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", default="http://localhost:8000")
+    parser.add_argument(
+        "--kill-command",
+        default="docker compose kill worker-media",
+        help="how to kill the media worker (e.g. kubectl -n media-platform "
+        "delete pod -l app=worker-media --wait=false)",
+    )
+    parser.add_argument(
+        "--revive-command",
+        default="docker compose up -d worker-media",
+        help="how to bring it back; pass '' when the orchestrator does it "
+        "automatically (Kubernetes recreates deleted pods)",
+    )
     args = parser.parse_args()
     client = httpx.Client(base_url=args.api, timeout=30)
 
@@ -94,10 +106,13 @@ def main() -> int:  # noqa: PLR0915
         sys.exit("never caught a media task running — try again")
 
     print(f"\n>>> '{victim}' is RUNNING on worker-media. Killing the worker NOW. <<<")
-    sh("docker", "compose", "kill", "worker-media")
+    sh(*args.kill_command.split())
     time.sleep(2)
-    print(">>> restarting worker-media; redelivery arrives after the visibility timeout <<<\n")
-    sh("docker", "compose", "up", "-d", "worker-media")
+    if args.revive_command.strip():
+        print(">>> reviving worker-media; redelivery arrives after the visibility timeout <<<\n")
+        sh(*args.revive_command.split())
+    else:
+        print(">>> orchestrator will recreate the worker on its own <<<\n")
 
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
@@ -116,9 +131,14 @@ def main() -> int:  # noqa: PLR0915
 
     retried = [t["name"] for t in job["tasks"] if t["attempts"] > 1]
     print("\nCHAOS DEMO PASSED")
-    print(f"worker was killed mid-'{victim}'; task(s) {retried} recovered on attempt 2;")
-    print("job completed with zero data loss. This is acks_late + idempotent tasks +")
-    print("DB-backed state (ADR-0002/0004) doing their job.")
+    if retried:
+        print(f"worker was killed mid-'{victim}'; task(s) {retried} recovered on attempt 2;")
+        print("job completed with zero data loss. This is acks_late + idempotent tasks +")
+        print("DB-backed state (ADR-0002/0004) doing their job.")
+    else:
+        print(f"worker received SIGTERM mid-'{victim}' and its warm shutdown finished the")
+        print("in-flight work before exiting — graceful shutdown did its job; no retry was")
+        print("even needed. Use a hard kill (SIGKILL / --grace-period=0) to see takeover.")
     return 0
 
 

@@ -15,7 +15,9 @@ RUN uv sync --frozen --no-dev --extra api
 
 FROM python:3.12-slim
 
-RUN groupadd --system app && useradd --system --gid app app
+# Fixed numeric UID/GID: Kubernetes' runAsNonRoot check cannot verify a
+# named user, only a numeric one.
+RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app app
 WORKDIR /app
 COPY --from=builder --chown=app:app /app /app
 COPY --chown=app:app alembic.ini ./

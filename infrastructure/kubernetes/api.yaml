@@ -1,0 +1,85 @@
+﻿apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: media-platform
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      initContainers:
+        # Gate on the schema, not just DB connectivity: the db-migrate Job
+        # owns migrations; this waits until it has finished at least once.
+        - name: wait-for-schema
+          image: media-platform/api:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/etc/platform/wait_for_schema.py"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          volumeMounts:
+            - name: platform-scripts
+              mountPath: /etc/platform
+      volumes:
+        - name: platform-scripts
+          configMap:
+            name: backend-config
+            items:
+              - key: wait_for_schema.py
+                path: wait_for_schema.py
+      containers:
+        - name: api
+          image: media-platform/api:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          # Liveness = process is up (no dependency checks: a dead Redis must
+          # not restart healthy pods). Readiness = dependencies reachable,
+          # gates traffic. Designed for exactly this in Milestone 2.
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8000}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: media-platform
+  labels: {app: api}
+spec:
+  selector: {app: api}
+  ports:
+    - name: http
+      port: 8000
+---
+# NodePort for local kind access (mapped to localhost:28080); real clusters
+# use the Ingress below instead.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-public
+  namespace: media-platform
+spec:
+  type: NodePort
+  selector: {app: api}
+  ports:
+    - port: 8000
+      nodePort: 30080

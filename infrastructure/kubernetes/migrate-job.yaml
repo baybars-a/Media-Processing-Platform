@@ -1,0 +1,27 @@
+# Exactly one thing owns the schema. Application pods gate on the schema
+# existing (wait-for-schema initContainer) instead of racing N concurrent
+# `alembic upgrade head` runs from scaled replicas.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: media-platform
+spec:
+  backoffLimit: 5
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels: {app: db-migrate}
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: migrate
+          image: media-platform/api:dev
+          imagePullPolicy: IfNotPresent
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef: {name: backend-config}
+            - secretRef: {name: backend-secrets}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 256Mi}

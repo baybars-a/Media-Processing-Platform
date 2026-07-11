@@ -26,7 +26,10 @@ RUN apt-get update \
 # image: Docker seeds a fresh named volume from the image path's ownership —
 # without this the mountpoint appears root-owned and the non-root worker
 # gets EACCES on first model download.
-RUN groupadd --system app && useradd --system --create-home --gid app app \
+# Fixed numeric UID/GID: Kubernetes' runAsNonRoot check cannot verify a
+# named user, only a numeric one.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --create-home --gid app app \
     && mkdir -p /home/app/.cache && chown -R app:app /home/app/.cache
 WORKDIR /app
 COPY --from=builder --chown=app:app /app /app
