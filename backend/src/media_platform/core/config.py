@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     # Prometheus HTTP server inside each worker process; 0 disables (tests).
     worker_metrics_port: int = 9100
 
+    # Browser origins allowed to call the API (the dashboard). JSON list in
+    # env, e.g. CORS_ALLOW_ORIGINS='["https://app.example.com"]'. Never "*":
+    # we use Authorization headers, and explicit origins keep that honest.
+    cors_allow_origins: list[str] = ["http://localhost:3000", "http://localhost:3001"]
+
     @property
     def stuck_running_seconds(self) -> int:
         return self.celery_visibility_timeout_seconds + self.stuck_running_grace_seconds

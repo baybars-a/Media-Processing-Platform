@@ -66,10 +66,13 @@ docs/                     architecture, ADRs, designs, roadmap
 ## Quickstart
 
 ```bash
-docker compose up -d --wait     # postgres, redis, minio, migrations, api, 3 worker pools
-python scripts/smoke.py         # real video → compressed+thumbnail+audio; corrupt file → clean failure
+docker compose up -d --wait     # full stack: api, workers, beat, frontend, monitoring
+python scripts/smoke.py         # real video → 6 assets incl. transcript+captions; corrupt file → clean failure
 python scripts/chaos_demo.py    # kill a worker mid-task and watch the job recover
 ```
+
+Then open the **dashboard at http://localhost:3001** — register, upload a
+video, watch the pipeline chips light up, play the result with captions.
 
 Interactive API docs: http://localhost:8000/docs · MinIO console:
 http://localhost:9001 · Prometheus: http://localhost:9090 · Grafana dashboard:
@@ -134,7 +137,11 @@ abandoned uploads expire automatically.
 | 5 — Scalability & resilience (reconciliation, DLQ view, cancel/re-run, back-pressure) | ✅ complete |
 | 6 — Observability (Prometheus, Grafana dashboard + alerts as code) | ✅ complete |
 | 7 — Kubernetes (manifests, probes, HPA/KEDA, verified on kind incl. pod-kill chaos) | ✅ complete |
-| 8 — Frontend & polish | ⏳ next |
+| 8 — Frontend & polish (Next.js dashboard, tradeoffs doc) | ✅ complete |
+
+All eight milestones are done. [docs/tradeoffs.md](docs/tradeoffs.md) is the
+closing document: deliberate tradeoffs, the six bugs live verification caught,
+future work, and the interview talking points this project supports.
 
 Kubernetes deployment: `kubectl apply -k infrastructure/kubernetes` — see the
 [runbook](docs/kubernetes.md) for the kind quickstart, the topology table, and

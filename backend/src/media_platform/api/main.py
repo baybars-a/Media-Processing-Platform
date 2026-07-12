@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 
 from media_platform.api import health, metrics, v1
 from media_platform.api.errors import register_error_handlers
@@ -56,6 +57,13 @@ def create_app() -> FastAPI:
         return response
 
     app.middleware("http")(metrics.http_metrics_middleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=get_settings().cors_allow_origins,
+        allow_credentials=False,  # bearer tokens, not cookies
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 
     register_error_handlers(app)
     app.include_router(health.router)

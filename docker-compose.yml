@@ -17,6 +17,9 @@ x-backend-env: &backend-env
   JWT_SECRET: dev-only-secret-not-for-production-0000
   ENVIRONMENT: dev
   LOG_JSON: "true"
+  # Browser origins allowed to call the API. Override in a local .env when the
+  # dashboard runs on a non-standard host port.
+  CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-["http://localhost:3000","http://localhost:3001"]}
   # Short redelivery clock so the kill-a-worker demo (scripts/chaos_demo.py)
   # recovers in ~1 minute. Production keeps the code default (hours).
   CELERY_VISIBILITY_TIMEOUT_SECONDS: "60"
@@ -141,6 +144,18 @@ services:
   beat:
     <<: *worker
     command: ["celery", "-A", "media_platform.worker.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/frontend.Dockerfile
+      args:
+        # Baked at build time (static export): must match the API's host port.
+        NEXT_PUBLIC_API_BASE: http://localhost:${API_PORT:-8000}
+    ports:
+      - "${FRONTEND_PORT:-3001}:80"
+    depends_on:
+      - api
 
   prometheus:
     image: prom/prometheus:v2.53.0
