@@ -5,15 +5,18 @@
 - /readyz: dependencies reachable; gates traffic, not restarts.
 """
 
+from collections.abc import Callable
 from typing import Any
 
-import redis
 from fastapi import APIRouter, Response, status
 from sqlalchemy import text
 
-from media_platform.core.config import get_settings
-from media_platform.db.session import get_engine
+from media_platform.core.logging import get_logger
+from media_platform.core.redis_client import get_redis
+from media_platform.db.session import probe_connection
 from media_platform.storage.object_storage import get_object_storage
+
+logger = get_logger(__name__)
 
 router = APIRouter(tags=["health"])
 
@@ -23,24 +26,35 @@ def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _check(name: str, probe: Callable[[], bool]) -> bool:
+    """Run one dependency check, converting any failure into False.
+
+    Each check is bounded by its client's own deadline (see config: the
+    database and Redis timeouts). That bound is what makes this endpoint safe
+    to expose to a probe on a 5s period: a partitioned dependency must cost one
+    bounded wait, not a permanently blocked thread from the shared pool that
+    every other sync route also draws from.
+    """
+    try:
+        return probe()
+    except Exception as exc:
+        logger.warning("readiness_check_failed", dependency=name, error=str(exc))
+        return False
+
+
+def _database_ready() -> bool:
+    with probe_connection() as conn:
+        conn.execute(text("SELECT 1"))
+    return True
+
+
 @router.get("/readyz")
 def readyz(response: Response) -> dict[str, Any]:
-    checks: dict[str, bool] = {}
-
-    try:
-        with get_engine().connect() as conn:
-            conn.execute(text("SELECT 1"))
-        checks["database"] = True
-    except Exception:
-        checks["database"] = False
-
-    try:
-        client = redis.Redis.from_url(get_settings().redis_url, socket_connect_timeout=2)
-        checks["redis"] = bool(client.ping())
-    except Exception:
-        checks["redis"] = False
-
-    checks["object_storage"] = get_object_storage().ping()
+    checks = {
+        "database": _check("database", _database_ready),
+        "redis": _check("redis", lambda: bool(get_redis().ping())),
+        "object_storage": _check("object_storage", get_object_storage().ping),
+    }
 
     ready = all(checks.values())
     if not ready:

@@ -14,6 +14,20 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/media_platform"
     redis_url: str = "redis://localhost:6379/0"
 
+    # Deadlines for every outbound call. These are availability controls, not
+    # tuning knobs: all API routes are sync `def`, so they share Starlette's
+    # bounded AnyIO threadpool. An unbounded call there does not produce a slow
+    # request — it permanently consumes a thread, and enough of them stop the
+    # process serving anything at all. A dependency that blackholes packets
+    # (partition, firewall, dead LB) never refuses the connection, so only an
+    # explicit timeout ends the wait.
+    database_connect_timeout_seconds: int = 5
+    # Applied per-probe via SET LOCAL, so it bounds health/metrics queries
+    # without capping legitimately long worker transactions.
+    database_probe_timeout_ms: int = 2000
+    redis_connect_timeout_seconds: float = 2.0
+    redis_operation_timeout_seconds: float = 2.0
+
     # Internal endpoint: reachable from api/worker containers.
     # Public endpoint: reachable from the user's browser; presigned URLs are
     # signed against it because the hostname is part of the signature.

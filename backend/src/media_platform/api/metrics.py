@@ -21,7 +21,6 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import timedelta
 from typing import cast
 
-import redis
 from fastapi import APIRouter, Request, Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -36,8 +35,9 @@ from sqlalchemy import func, select
 
 from media_platform.core.config import get_settings
 from media_platform.core.logging import get_logger
+from media_platform.core.redis_client import get_redis
 from media_platform.db.base import utcnow
-from media_platform.db.session import get_session_factory
+from media_platform.db.session import probe_connection
 from media_platform.models.enums import JobStatus, TaskStatus, VideoStatus
 from media_platform.models.job import Job
 from media_platform.models.task import Task
@@ -83,7 +83,7 @@ class PlatformCollector(Collector):
             labels=["queue"],
         )
         try:
-            client = redis.Redis.from_url(get_settings().redis_url, socket_connect_timeout=2)
+            client = get_redis()
             for queue in sorted({*pipeline.QUEUES, "default"}):
                 # sync client: llen returns int (the async overload confuses mypy)
                 depth.add_metric([queue], float(cast("int", client.llen(queue))))
@@ -104,9 +104,11 @@ class PlatformCollector(Collector):
         try:
             settings = get_settings()
             now = utcnow()
-            with get_session_factory()() as session:
+            # A scrape must never outlive its scrape interval: probe_connection
+            # bounds both the connect and every statement below.
+            with probe_connection() as conn:
                 for family, model in ((tasks, Task), (jobs, Job), (videos, Video)):
-                    rows = session.execute(
+                    rows = conn.execute(
                         select(model.status, func.count()).group_by(model.status)
                     ).all()
                     counts = {status: count for status, count in rows}
@@ -114,7 +116,7 @@ class PlatformCollector(Collector):
                     for status in statuses:
                         family.add_metric([status.value], float(counts.get(status, 0)))
 
-                stuck_count = session.scalar(
+                stuck_count = conn.scalar(
                     select(func.count())
                     .select_from(Task)
                     .join(Job, Task.job_id == Job.id)
