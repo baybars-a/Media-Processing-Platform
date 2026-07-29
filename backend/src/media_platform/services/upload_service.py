@@ -10,10 +10,9 @@ from media_platform.core.config import Settings
 from media_platform.models.enums import VideoStatus
 from media_platform.models.user import User
 from media_platform.models.video import Video
+from media_platform.services import access
 from media_platform.services.exceptions import (
     InvalidStateError,
-    NotFoundError,
-    NotOwnerError,
     UploadValidationError,
 )
 from media_platform.storage import keys
@@ -69,9 +68,5 @@ class UploadService:
         return video
 
     def get_owned_video(self, *, owner: User, video_id: UUID) -> Video:
-        video = self.session.get(Video, video_id)
-        if video is None or video.deleted_at is not None:
-            raise NotFoundError(f"video {video_id} does not exist")
-        if video.owner_id != owner.id:
-            raise NotOwnerError("video belongs to another user")
-        return video
+        """Delegates to the one implementation of the ownership rule."""
+        return access.owned_video(self.session, owner=owner, video_id=video_id)

@@ -9,17 +9,9 @@ from media_platform.models.job import Job
 from media_platform.models.task import Task
 from media_platform.models.video import Video
 from media_platform.schemas.jobs import DeadLetterRead, JobRead
-from media_platform.services.exceptions import NotOwnerError
+from media_platform.services import access
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
-
-
-def _owned_job(job_id: UUID, user_id: UUID, jobs: JobServiceDep, db: DbDep) -> Job:
-    job = jobs.get_job(job_id)
-    video = db.get(Video, job.video_id)
-    if video is None or video.owner_id != user_id:
-        raise NotOwnerError("job belongs to another user")
-    return job
 
 
 @router.get("/dead-letters", response_model=list[DeadLetterRead])
@@ -53,13 +45,15 @@ def list_dead_letters(
 
 
 @router.get("/{job_id}", response_model=JobRead)
-def get_job(job_id: UUID, user: CurrentUserDep, jobs: JobServiceDep, db: DbDep) -> JobRead:
-    return JobRead.from_job(_owned_job(job_id, user.id, jobs, db))
+def get_job(job_id: UUID, user: CurrentUserDep, db: DbDep) -> JobRead:
+    return JobRead.from_job(access.owned_job(db, owner=user, job_id=job_id))
 
 
 @router.post("/{job_id}/cancel", response_model=JobRead)
 def cancel_job(job_id: UUID, user: CurrentUserDep, jobs: JobServiceDep, db: DbDep) -> JobRead:
-    _owned_job(job_id, user.id, jobs, db)
+    access.owned_job(db, owner=user, job_id=job_id)
+    # cancel_job re-reads the row under FOR UPDATE; the check above is an
+    # authorization gate, not the read the mutation is built on.
     cancelled = JobRead.from_job(jobs.cancel_job(job_id))
     db.commit()
     return cancelled
