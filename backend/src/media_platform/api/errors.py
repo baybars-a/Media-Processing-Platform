@@ -14,6 +14,7 @@ from media_platform.services.exceptions import (
     InvalidStateError,
     NotFoundError,
     NotOwnerError,
+    RateLimitedError,
     TooManyActiveJobsError,
     UploadValidationError,
 )
@@ -28,13 +29,18 @@ _STATUS_FOR_ERROR: list[tuple[type[DomainError], int]] = [
     (NotOwnerError, status.HTTP_403_FORBIDDEN),
     (UploadValidationError, status.HTTP_422_UNPROCESSABLE_ENTITY),
     (TooManyActiveJobsError, status.HTTP_429_TOO_MANY_REQUESTS),
+    (RateLimitedError, status.HTTP_429_TOO_MANY_REQUESTS),
     (InvalidStateError, status.HTTP_409_CONFLICT),
 ]
 
 
-def _envelope(status_code: int, code: str, message: str) -> JSONResponse:
+def _envelope(
+    status_code: int, code: str, message: str, *, headers: dict[str, str] | None = None
+) -> JSONResponse:
     return JSONResponse(
-        status_code=status_code, content={"error": {"code": code, "message": message}}
+        status_code=status_code,
+        content={"error": {"code": code, "message": message}},
+        headers=headers,
     )
 
 
@@ -43,7 +49,14 @@ def register_error_handlers(app: FastAPI) -> None:
     async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
         for error_type, status_code in _STATUS_FOR_ERROR:
             if isinstance(exc, error_type):
-                return _envelope(status_code, exc.code, exc.message)
+                # RFC 9110: a 429 SHOULD say when to come back. Without it,
+                # well-behaved clients can only guess, and usually guess "now".
+                headers = (
+                    {"Retry-After": str(exc.retry_after_seconds)}
+                    if isinstance(exc, RateLimitedError)
+                    else None
+                )
+                return _envelope(status_code, exc.code, exc.message, headers=headers)
         logger.error("unmapped_domain_error", error_type=type(exc).__name__)
         return _envelope(status.HTTP_500_INTERNAL_SERVER_ERROR, exc.code, exc.message)
 

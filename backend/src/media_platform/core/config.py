@@ -68,6 +68,24 @@ class Settings(BaseSettings):
     # Back-pressure: bound acceptance before shedding load (queue-design.md).
     max_active_jobs_per_user: int = 5
 
+    # Request-rate limiting on the auth endpoints. They are the only routes
+    # that are both unauthenticated and expensive — Argon2id is deliberately
+    # CPU-costly — which makes them a free exhaustion primitive and an
+    # unmetered target for credential stuffing.
+    rate_limit_enabled: bool = True
+    # 20/min per identity. Chosen to be far below what an attacker needs to be
+    # effective (20 Argon2 hashes a minute is negligible CPU) while staying
+    # above what a shared NAT egress or a demo script loop legitimately does —
+    # a limit that fires on real users gets switched off, and then protects
+    # nothing.
+    auth_rate_limit_per_minute: int = 20
+    # Number of proxies in front of this API whose X-Forwarded-For entries can
+    # be believed. 0 means "trust nothing": the header is client-controlled, so
+    # trusting it while directly exposed lets a caller forge a new identity per
+    # request. Behind an ingress this MUST be set, or every caller is
+    # attributed to the ingress and shares one bucket.
+    trusted_proxy_count: int = 0
+
     # Reconciliation sweep (ADR-0006 gap): a QUEUED row this old with no
     # worker claim means its message was lost — re-enqueue it. A RUNNING row
     # is only presumed lost well after the visibility timeout would have
