@@ -30,7 +30,15 @@ class Video(UuidPkMixin, TimestampMixin, Base):
     storage_key: Mapped[str] = mapped_column(String(512), unique=True, nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    duration_seconds: Mapped[float | None] = mapped_column(Numeric(10, 3), nullable=True)
+    # NUMERIC(10,3) in the database — exact, no binary-float drift on a value
+    # that is compared and displayed. asdecimal=False makes the Python side
+    # match the annotation: without it the driver hands back Decimal while
+    # mypy proves `float`, so every arithmetic use site is an unchecked
+    # Decimal/float TypeError waiting for its first caller. The column type is
+    # unchanged, so no migration is required.
+    duration_seconds: Mapped[float | None] = mapped_column(
+        Numeric(10, 3, asdecimal=False), nullable=True
+    )
     status: Mapped[VideoStatus] = mapped_column(
         Enum(VideoStatus, name="video_status", values_callable=lambda e: [m.value for m in e]),
         nullable=False,
