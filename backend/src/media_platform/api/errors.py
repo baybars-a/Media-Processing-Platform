@@ -7,10 +7,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from media_platform.core.logging import get_logger
+from media_platform.schemas.common import ErrorDetail, ErrorResponse
 from media_platform.services.exceptions import (
     DomainError,
     EmailAlreadyRegisteredError,
     InvalidCredentialsError,
+    InvalidCursorError,
     InvalidStateError,
     NotFoundError,
     NotOwnerError,
@@ -27,7 +29,8 @@ _STATUS_FOR_ERROR: list[tuple[type[DomainError], int]] = [
     (InvalidCredentialsError, status.HTTP_401_UNAUTHORIZED),
     (NotFoundError, status.HTTP_404_NOT_FOUND),
     (NotOwnerError, status.HTTP_403_FORBIDDEN),
-    (UploadValidationError, status.HTTP_422_UNPROCESSABLE_ENTITY),
+    (UploadValidationError, status.HTTP_422_UNPROCESSABLE_CONTENT),
+    (InvalidCursorError, status.HTTP_422_UNPROCESSABLE_CONTENT),
     (TooManyActiveJobsError, status.HTTP_429_TOO_MANY_REQUESTS),
     (RateLimitedError, status.HTTP_429_TOO_MANY_REQUESTS),
     (InvalidStateError, status.HTTP_409_CONFLICT),
@@ -37,11 +40,10 @@ _STATUS_FOR_ERROR: list[tuple[type[DomainError], int]] = [
 def _envelope(
     status_code: int, code: str, message: str, *, headers: dict[str, str] | None = None
 ) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": {"code": code, "message": message}},
-        headers=headers,
-    )
+    """Built from the published model, not a hand-rolled dict, so the response
+    body and the OpenAPI schema cannot drift apart."""
+    body = ErrorResponse(error=ErrorDetail(code=code, message=message))
+    return JSONResponse(status_code=status_code, content=body.model_dump(), headers=headers)
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -65,7 +67,7 @@ def register_error_handlers(app: FastAPI) -> None:
         first = exc.errors()[0] if exc.errors() else {}
         loc = ".".join(str(p) for p in first.get("loc", []))
         return _envelope(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             "validation_error",
             f"{loc}: {first.get('msg', 'invalid request')}",
         )

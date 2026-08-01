@@ -12,6 +12,7 @@ from media_platform.api import health, metrics, v1
 from media_platform.api.errors import register_error_handlers
 from media_platform.core.config import get_settings
 from media_platform.core.logging import configure_logging, get_logger
+from media_platform.schemas.common import ERROR_RESPONSES
 from media_platform.storage.object_storage import get_object_storage
 
 logger = get_logger(__name__)
@@ -68,7 +69,9 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(metrics.router)
-    app.include_router(v1.router)
+    # Every v1 route documents the error envelope it actually returns; without
+    # this the generated spec promises FastAPI's default `{"detail": ...}`.
+    app.include_router(v1.router, responses=ERROR_RESPONSES)
     return app
 
 

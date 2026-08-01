@@ -32,6 +32,14 @@ class UploadValidationError(DomainError):
     code = "upload_invalid"
 
 
+class InvalidCursorError(DomainError):
+    """A pagination cursor the server did not issue, or issued in an older
+    format. Distinct from UploadValidationError, which previously served this
+    role and told paging clients their *upload* was invalid."""
+
+    code = "invalid_cursor"
+
+
 class EmailAlreadyRegisteredError(DomainError):
     code = "email_already_registered"
 

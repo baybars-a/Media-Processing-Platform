@@ -13,12 +13,29 @@
 - **Errors**: consistent envelope, correct status codes.
 
   ```json
-  { "error": { "code": "video_not_found", "message": "Video 3f2… does not exist" } }
+  { "error": { "code": "not_found", "message": "video 3f2… does not exist" } }
   ```
 
-  `400` validation, `401` unauthenticated, `403` not-your-resource, `404`
-  missing, `409` invalid state transition (e.g. completing an already-completed
-  upload), `422` semantic validation, `500` bug.
+  `401` unauthenticated, `403` not-your-resource, `404` missing, `409` invalid
+  state transition (e.g. completing an already-completed upload), `422`
+  validation — both schema-level and semantic — `429` rate-limited or over the
+  active-job cap, `500` bug.
+
+  This envelope is published to OpenAPI as `ErrorResponse` on every `/v1` route
+  (`4XX`/`5XX`), and `api/errors.py` constructs responses from the same model,
+  so the documented shape and the returned shape cannot drift. FastAPI's own
+  request-validation failures are re-wrapped into it too — a client needs one
+  parser, not two.
+
+- **Rate limiting**: `POST /v1/auth/register` and `POST /v1/auth/login` are
+  limited per client address (default 20/min, `AUTH_RATE_LIMIT_PER_MINUTE`).
+  They are the only routes that are both unauthenticated and expensive —
+  Argon2id is deliberately CPU-costly. Exceeding the limit returns `429` with
+  `Retry-After`. The counter lives in Redis so the limit is shared across
+  replicas rather than multiplied by them. Behind a proxy, set
+  `TRUSTED_PROXY_COUNT`; otherwise `X-Forwarded-For` is ignored, because it is
+  client-controlled and trusting it would let a caller mint a new identity per
+  request.
 - **Ownership**: every video/job/asset read is scoped to the authenticated
   user. `403` (not `404`) for existing-but-foreign resources is deliberate — we
   are not hiding resource existence, and 403s are easier to debug.
@@ -42,9 +59,14 @@
 |---|---|---|
 | POST | `/v1/uploads` | `{filename, size_bytes, content_type}` → `201 {video_id, upload_url, expires_at}`. Validates size ceiling and content-type allowlist. Presigned PUT per ADR-0003 |
 | POST | `/v1/videos/{id}/complete` | Verifies object exists in storage; creates job; enqueues pipeline → `202 {job_id, status}` . `409` if not in `pending_upload` |
-| GET | `/v1/videos` | List caller's videos (paginated, filter by `status`) |
+| GET | `/v1/videos` | List caller's videos. Keyset-paginated (`limit`, `cursor`), optional `status` filter |
 | GET | `/v1/videos/{id}` | Video detail incl. latest job summary |
-| DELETE | `/v1/videos/{id}` | Soft-delete video; cascades to assets asynchronously. `409` while a job is running |
+
+`DELETE /v1/videos/{id}` is **not implemented** — see
+[tradeoffs](tradeoffs.md#future-work-known-scoped-deliberately-deferred) for
+the design and why it is deferred. Abandoned uploads are reclaimed
+automatically by the expiry sweep, so storage does not grow without bound in
+its absence; what is missing is user-initiated deletion.
 
 ### Jobs
 
@@ -87,6 +109,19 @@ Job `status` is derived: `queued` (no task started) → `running` → `succeeded
 | GET | `/healthz` | Liveness: process is up. No dependency checks |
 | GET | `/readyz` | Readiness: DB + Redis + storage reachable. K8s gates traffic on this |
 | GET | `/metrics` | Prometheus exposition (Milestone 6) |
+
+Every dependency check on `/readyz` is bounded by an explicit client deadline
+(`DATABASE_CONNECT_TIMEOUT_SECONDS`, `DATABASE_PROBE_TIMEOUT_MS`,
+`REDIS_*_TIMEOUT_SECONDS`). This is load-bearing, not tidiness: all routes are
+synchronous, so they share one bounded threadpool, and an unbounded probe
+against a partitioned dependency consumes a thread permanently rather than
+timing out. See [tradeoffs](tradeoffs.md#bugs-found-by-running-the-system-not-by-tests).
+
+`/readyz` and `/metrics` are **not published through the Ingress**, which
+routes an allowlist of public paths rather than `/`. `/readyz` enumerates which
+dependencies are down, and the `platform_*` gauges publish business volume;
+neither is something to hand to the internet. Prometheus scrapes the in-cluster
+Service directly.
 
 ## Design notes
 

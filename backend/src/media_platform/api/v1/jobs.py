@@ -1,3 +1,4 @@
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 def list_dead_letters(
     user: CurrentUserDep,
     db: DbDep,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[DeadLetterRead]:
     """The dead-letter view: permanently failed tasks across the caller's
     jobs. The tasks table is the DLQ (see docs/queue-design.md); replay is
