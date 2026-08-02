@@ -81,6 +81,11 @@ class ObjectStorage:
     def upload_file(self, *, src: str, key: str, content_type: str) -> None:
         self._internal.upload_file(src, self._bucket, key, ExtraArgs={"ContentType": content_type})
 
+    def delete(self, key: str) -> None:
+        """Remove an object. Idempotent: S3 and MinIO both treat deleting an
+        absent key as success, so a retried reclamation is not an error."""
+        self._internal.delete_object(Bucket=self._bucket, Key=key)
+
     def head(self, key: str) -> ObjectStat | None:
         try:
             resp = self._internal.head_object(Bucket=self._bucket, Key=key)

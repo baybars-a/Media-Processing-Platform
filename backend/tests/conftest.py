@@ -7,6 +7,9 @@ integration suite (tests/integration, `pytest -m integration`).
 
 import os
 from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import cast
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -17,6 +20,7 @@ from media_platform.db.base import Base
 from media_platform.models.enums import VideoStatus
 from media_platform.models.user import User
 from media_platform.models.video import Video
+from media_platform.storage.object_storage import ObjectStat, ObjectStorage, PresignedUpload
 
 # Settings are read inside services (e.g. back-pressure caps); the only
 # required field is the JWT secret, so provide one before any test runs.
@@ -49,6 +53,40 @@ def user(session: Session) -> User:
     session.add(u)
     session.flush()
     return u
+
+
+@dataclass
+class FakeStorage:
+    """Stands in for ObjectStorage: same duck type, no network.
+
+    Records deletions so tests can assert that bytes were actually reclaimed —
+    the whole point of the storage-lifecycle work is a side effect, and a side
+    effect nobody asserts on is a side effect that quietly stops happening.
+    """
+
+    stat: ObjectStat | None = None
+    deleted: list[str] = field(default_factory=list)
+    delete_error: Exception | None = None
+
+    def presign_upload(self, *, key: str, content_type: str) -> PresignedUpload:
+        return PresignedUpload(url=f"https://fake/{key}", expires_at=datetime.now(UTC))
+
+    def head(self, key: str) -> ObjectStat | None:
+        return self.stat
+
+    def delete(self, key: str) -> None:
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.deleted.append(key)
+
+    def as_storage(self) -> ObjectStorage:
+        """Structural stand-in; cast is confined here rather than at each use."""
+        return cast(ObjectStorage, self)
+
+
+@pytest.fixture
+def storage() -> FakeStorage:
+    return FakeStorage()
 
 
 @pytest.fixture

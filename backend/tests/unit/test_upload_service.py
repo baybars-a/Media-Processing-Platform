@@ -1,7 +1,3 @@
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import cast
-
 import pytest
 from sqlalchemy.orm import Session
 
@@ -14,20 +10,8 @@ from media_platform.services.exceptions import (
     UploadValidationError,
 )
 from media_platform.services.upload_service import UploadService
-from media_platform.storage.object_storage import ObjectStat, ObjectStorage, PresignedUpload
-
-
-@dataclass
-class FakeStorage:
-    """Stands in for ObjectStorage: same duck type, no network."""
-
-    stat: ObjectStat | None = None
-
-    def presign_upload(self, *, key: str, content_type: str) -> PresignedUpload:
-        return PresignedUpload(url=f"https://fake/{key}", expires_at=datetime.now(UTC))
-
-    def head(self, key: str) -> ObjectStat | None:
-        return self.stat
+from media_platform.storage.object_storage import ObjectStat
+from tests.conftest import FakeStorage
 
 
 def make_settings() -> Settings:
@@ -35,9 +19,7 @@ def make_settings() -> Settings:
 
 
 def make_service(session: Session, storage: FakeStorage) -> UploadService:
-    return UploadService(
-        session=session, storage=cast(ObjectStorage, storage), settings=make_settings()
-    )
+    return UploadService(session=session, storage=storage.as_storage(), settings=make_settings())
 
 
 class TestInitiate:
@@ -87,11 +69,42 @@ class TestComplete:
         with pytest.raises(UploadValidationError, match="no object found"):
             svc.complete(owner=user, video_id=video.id)
 
-    def test_size_mismatch_rejected(self, session: Session, user: User) -> None:
-        storage = FakeStorage(stat=ObjectStat(size_bytes=999, content_type="video/mp4"))
+    def test_size_mismatch_rejected_and_bytes_reclaimed(self, session: Session, user: User) -> None:
+        """A presigned PUT is not signed over content length, so the declared
+        size is a claim a client can break to park bytes we never asked for.
+        Rejecting the completion is not enough — the object must go back, or
+        the bucket is a free unbounded store for any authenticated user."""
+        storage = FakeStorage(stat=ObjectStat(size_bytes=50 * 1024**3, content_type="video/mp4"))
         svc, video = self._initiated(session, user, storage)
+
         with pytest.raises(UploadValidationError, match="does not match"):
             svc.complete(owner=user, video_id=video.id)
+
+        assert storage.deleted == [video.storage_key]
+        # Still claimable: the client may re-upload the correct object.
+        assert video.status is VideoStatus.PENDING_UPLOAD
+
+    def test_reclamation_failure_does_not_mask_the_validation_error(
+        self, session: Session, user: User
+    ) -> None:
+        """Storage trouble must not replace the client's actionable 422 with a
+        500. The abandoned object is swept later by expire_stale_uploads."""
+        storage = FakeStorage(
+            stat=ObjectStat(size_bytes=999, content_type="video/mp4"),
+            delete_error=OSError("storage unavailable"),
+        )
+        svc, video = self._initiated(session, user, storage)
+
+        with pytest.raises(UploadValidationError, match="does not match"):
+            svc.complete(owner=user, video_id=video.id)
+
+    def test_missing_object_deletes_nothing(self, session: Session, user: User) -> None:
+        """Nothing was stored, so there is nothing to reclaim."""
+        storage = FakeStorage(stat=None)
+        svc, video = self._initiated(session, user, storage)
+        with pytest.raises(UploadValidationError):
+            svc.complete(owner=user, video_id=video.id)
+        assert storage.deleted == []
 
     def test_double_complete_rejected(self, session: Session, user: User) -> None:
         storage = FakeStorage(stat=ObjectStat(size_bytes=1024, content_type="video/mp4"))

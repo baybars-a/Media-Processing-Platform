@@ -69,6 +69,11 @@ ignore = [
     "S101", # assert: used by pytest and for invariant checks
 ]
 
+[tool.ruff.lint.isort]
+# Without this, shared test helpers imported as `tests.conftest` are sorted
+# into the third-party block.
+known-first-party = ["media_platform", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106"] # hardcoded credentials in tests are fine
 # Alembic-generated files keep their generated formatting.

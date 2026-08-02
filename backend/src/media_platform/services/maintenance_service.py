@@ -28,6 +28,7 @@ from media_platform.models.task import Task
 from media_platform.models.video import Video
 from media_platform.services import pipeline
 from media_platform.services.pipeline import TaskDispatch
+from media_platform.storage.object_storage import ObjectStorage
 
 logger = get_logger(__name__)
 
@@ -35,6 +36,10 @@ logger = get_logger(__name__)
 @dataclass
 class MaintenanceService:
     session: Session
+    # Injected rather than fetched from the module-level accessor: the expiry
+    # sweep now performs storage side effects, and those must be substitutable
+    # in tests that assert what was reclaimed.
+    storage: ObjectStorage
 
     def reconcile_stuck_tasks(self, now: datetime | None = None) -> list[TaskDispatch]:
         """Re-dispatch tasks whose broker message is presumed lost.
@@ -118,8 +123,24 @@ class MaintenanceService:
         return len(inconsistent)
 
     def expire_stale_uploads(self, now: datetime | None = None) -> int:
-        """Soft-delete videos whose presigned upload was never completed.
-        The client vanished; the row (and any partial object) is garbage."""
+        """Soft-delete videos whose presigned upload was never completed, and
+        reclaim whatever bytes the abandoning client left behind.
+
+        Ordering is deliberate: the object is deleted BEFORE the row is marked,
+        and a row whose object could not be deleted is left alone for the next
+        sweep. The two orderings fail differently, and only this one is
+        self-healing:
+
+        - object first, row second: a crash in between leaves a pending_upload
+          row with no object. The next sweep deletes nothing (idempotent) and
+          marks the row. Converges.
+        - row first, object second: a crash in between leaves bytes that no row
+          points at any more. Nothing will ever find them. Leaks.
+
+        Storage is the only state in this system with no other reclaim path —
+        the DB has migrations and sweeps, Redis is transient — so an orphaned
+        object is orphaned forever, and its cost compounds.
+        """
         now = now or utcnow()
         cutoff = now - timedelta(seconds=get_settings().upload_expiry_seconds)
         stale = self.session.scalars(
@@ -129,8 +150,24 @@ class MaintenanceService:
                 Video.deleted_at.is_(None),
             )
         ).all()
+
+        expired = 0
         for video in stale:
+            try:
+                self.storage.delete(video.storage_key)
+            except Exception:
+                # Transient storage trouble: keep the row claimable so the next
+                # sweep retries. Never mark a row whose bytes still exist.
+                logger.warning(
+                    "expire_upload_storage_delete_failed",
+                    video_id=str(video.id),
+                    storage_key=video.storage_key,
+                    exc_info=True,
+                )
+                continue
             video.deleted_at = now
-        if stale:
-            logger.info("expired_stale_uploads", count=len(stale))
-        return len(stale)
+            expired += 1
+
+        if expired:
+            logger.info("expired_stale_uploads", count=expired, skipped=len(stale) - expired)
+        return expired

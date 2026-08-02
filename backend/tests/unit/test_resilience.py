@@ -19,6 +19,7 @@ from media_platform.services.exceptions import (
 )
 from media_platform.services.job_service import JobService
 from media_platform.services.maintenance_service import MaintenanceService
+from tests.conftest import FakeStorage
 
 
 class TestCancellation:
@@ -173,7 +174,7 @@ class TestReconciliation:
         probe.queued_at = utcnow() - timedelta(seconds=get_settings().stuck_queued_seconds + 60)
         session.flush()
 
-        maintenance = MaintenanceService(session)
+        maintenance = MaintenanceService(session, FakeStorage().as_storage())
         redispatched = maintenance.reconcile_stuck_tasks()
         assert [d.task_row_id for d in redispatched] == [probe.id]
         assert redispatched[0].celery_task_id != dispatches[0].celery_task_id
@@ -191,12 +192,14 @@ class TestReconciliation:
         task.started_at = utcnow() - timedelta(seconds=get_settings().stuck_running_seconds + 60)
         session.flush()
 
-        redispatched = MaintenanceService(session).reconcile_stuck_tasks()
+        redispatched = MaintenanceService(
+            session, FakeStorage().as_storage()
+        ).reconcile_stuck_tasks()
         assert [d.task_row_id for d in redispatched] == [task.id]
 
     def test_fresh_tasks_are_left_alone(self, session: Session, uploaded_video: Video) -> None:
         JobService(session).create_job_for_video(uploaded_video)
-        assert MaintenanceService(session).reconcile_stuck_tasks() == []
+        assert MaintenanceService(session, FakeStorage().as_storage()).reconcile_stuck_tasks() == []
 
     def test_cancelled_jobs_are_not_resurrected(
         self, session: Session, uploaded_video: Video
@@ -207,7 +210,7 @@ class TestReconciliation:
         for t in job.tasks:
             t.queued_at = stale
         svc.cancel_job(job.id)
-        assert MaintenanceService(session).reconcile_stuck_tasks() == []
+        assert MaintenanceService(session, FakeStorage().as_storage()).reconcile_stuck_tasks() == []
 
 
 class TestUploadExpiry:
@@ -225,22 +228,46 @@ class TestUploadExpiry:
         session.flush()
         return video
 
-    def test_abandoned_upload_is_soft_deleted(self, session: Session, user: User) -> None:
+    def test_abandoned_upload_is_soft_deleted_and_its_bytes_reclaimed(
+        self, session: Session, user: User, storage: FakeStorage
+    ) -> None:
         expiry = get_settings().upload_expiry_seconds
         stale = self._pending_video(session, user, age_seconds=expiry + 3600)
         fresh = self._pending_video(session, user, age_seconds=60)
 
-        assert MaintenanceService(session).expire_stale_uploads() == 1
+        assert MaintenanceService(session, storage.as_storage()).expire_stale_uploads() == 1
         assert stale.deleted_at is not None
         assert fresh.deleted_at is None
+        # Soft-deleting the row without reclaiming the object leaks the bytes
+        # permanently: nothing else in the system ever revisits that key.
+        assert storage.deleted == [stale.storage_key]
 
     def test_completed_videos_are_never_expired(
-        self, session: Session, uploaded_video: Video
+        self, session: Session, uploaded_video: Video, storage: FakeStorage
     ) -> None:
         uploaded_video.created_at = utcnow() - timedelta(days=30)
         session.flush()
-        assert MaintenanceService(session).expire_stale_uploads() == 0
+        assert MaintenanceService(session, storage.as_storage()).expire_stale_uploads() == 0
         assert uploaded_video.deleted_at is None
+        assert storage.deleted == []
+
+    def test_row_survives_a_failed_reclamation_so_the_next_sweep_retries(
+        self, session: Session, user: User
+    ) -> None:
+        """The ordering contract: never mark a row whose bytes still exist.
+        Marking first would strand the object where no query can find it."""
+        expiry = get_settings().upload_expiry_seconds
+        stale = self._pending_video(session, user, age_seconds=expiry + 3600)
+        failing = FakeStorage(delete_error=OSError("storage unavailable"))
+
+        assert MaintenanceService(session, failing.as_storage()).expire_stale_uploads() == 0
+        assert stale.deleted_at is None
+
+        # Storage recovers; the next sweep completes the reclamation.
+        recovered = FakeStorage()
+        assert MaintenanceService(session, recovered.as_storage()).expire_stale_uploads() == 1
+        assert stale.deleted_at is not None
+        assert recovered.deleted == [stale.storage_key]
 
 
 class TestSettledJobRepair:
@@ -260,7 +287,7 @@ class TestSettledJobRepair:
         uploaded_video.status = VideoStatus.PROCESSING
         session.flush()
 
-        assert MaintenanceService(session).repair_settled_jobs() == 1
+        assert MaintenanceService(session, FakeStorage().as_storage()).repair_settled_jobs() == 1
         assert job.status is JobStatus.SUCCEEDED
         assert job.finished_at is not None
         assert uploaded_video.status is VideoStatus.READY
@@ -269,4 +296,4 @@ class TestSettledJobRepair:
         self, session: Session, uploaded_video: Video
     ) -> None:
         JobService(session).create_job_for_video(uploaded_video)  # probe queued
-        assert MaintenanceService(session).repair_settled_jobs() == 0
+        assert MaintenanceService(session, FakeStorage().as_storage()).repair_settled_jobs() == 0

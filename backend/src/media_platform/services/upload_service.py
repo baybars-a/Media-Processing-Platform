@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from media_platform.core.config import Settings
+from media_platform.core.logging import get_logger
 from media_platform.models.enums import VideoStatus
 from media_platform.models.user import User
 from media_platform.models.video import Video
@@ -17,6 +18,8 @@ from media_platform.services.exceptions import (
 )
 from media_platform.storage import keys
 from media_platform.storage.object_storage import ObjectStorage, PresignedUpload
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -60,12 +63,39 @@ class UploadService:
         if stat is None:
             raise UploadValidationError("no object found in storage; upload before completing")
         if stat.size_bytes != video.size_bytes:
+            # A presigned PUT is signed over the key and content type, not the
+            # length, so the declared size is a claim the client can break —
+            # deliberately, to park bytes we would otherwise store forever.
+            # Rejecting is not enough; the bytes have to go back. The video
+            # stays pending_upload so the client may re-upload correctly.
+            self._discard_object(video, reason="size_mismatch")
             raise UploadValidationError(
                 f"uploaded size {stat.size_bytes} does not match declared {video.size_bytes}"
             )
 
         video.status = VideoStatus.UPLOADED
         return video
+
+    def _discard_object(self, video: Video, *, reason: str) -> None:
+        """Best-effort reclamation of bytes we have decided not to keep.
+
+        Failure here must not mask the validation error the caller is about to
+        raise — that error is the client's actionable information. Anything we
+        fail to delete stays pending_upload and is swept later by
+        MaintenanceService.expire_stale_uploads, so nothing leaks permanently.
+        """
+        try:
+            self.storage.delete(video.storage_key)
+        except Exception:
+            logger.warning(
+                "discard_object_failed",
+                video_id=str(video.id),
+                storage_key=video.storage_key,
+                reason=reason,
+                exc_info=True,
+            )
+            return
+        logger.info("discarded_object", video_id=str(video.id), reason=reason)
 
     def get_owned_video(self, *, owner: User, video_id: UUID) -> Video:
         """Delegates to the one implementation of the ownership rule."""
