@@ -43,6 +43,7 @@ from media_platform.models.job import Job
 from media_platform.models.task import Task
 from media_platform.models.video import Video
 from media_platform.services import pipeline
+from media_platform.worker.metrics import ENQUEUE_FAILURES
 
 logger = get_logger(__name__)
 
@@ -67,6 +68,10 @@ SCRAPE_ERRORS = Counter(
     ["source"],
     registry=REGISTRY,
 )
+
+# Defined worker-side (both processes dispatch), exposed here too so a broker
+# refusing the API's enqueues is visible on the API's own scrape target.
+REGISTRY.register(ENQUEUE_FAILURES)
 
 
 class PlatformCollector(Collector):

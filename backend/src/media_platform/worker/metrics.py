@@ -36,6 +36,19 @@ EXPIRED_UPLOADS = Counter(
     registry=REGISTRY,
 )
 
+# Dispatch happens in BOTH processes — the API enqueues a new job's first task,
+# the worker enqueues whatever a completion unblocked — so this collector is
+# built unregistered and each process's registry adopts it (the API's in
+# api/metrics.py). A non-zero rate means committed work is sitting in QUEUED
+# waiting on the reconciliation sweep instead of starting immediately.
+ENQUEUE_FAILURES = Counter(
+    "pipeline_enqueue_failures_total",
+    "Dispatches the broker refused; the reconciliation sweep will re-send them",
+    ["queue"],
+    registry=None,
+)
+REGISTRY.register(ENQUEUE_FAILURES)
+
 
 def start_metrics_server() -> None:
     port = get_settings().worker_metrics_port
