@@ -8,8 +8,19 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "media-platform"
+    app_version: str = "0.2.0"
     environment: str = "dev"  # dev | test | prod
     log_json: bool = True
+
+    # Distributed tracing. The field names deliberately match the OTel
+    # specification's environment variables, so operators configure this with
+    # the names every other OTel component uses rather than a local dialect.
+    # Unset endpoint = tracing off, no SDK installed, no collector required.
+    otel_exporter_otlp_endpoint: str | None = None
+    # 1.0 on purpose: the unit of interest is a job, and jobs are rare and
+    # expensive relative to HTTP requests. Sampling would preferentially
+    # discard the slow outliers a trace exists to explain.
+    otel_traces_sampler_ratio: float = 1.0
 
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/media_platform"
     redis_url: str = "redis://localhost:6379/0"

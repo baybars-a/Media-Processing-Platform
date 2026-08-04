@@ -16,11 +16,21 @@ def configure_logging(*, json_output: bool, level: int = logging.INFO) -> None:
         structlog.processors.JSONRenderer() if json_output else structlog.dev.ConsoleRenderer()
     )
 
+    # Imported here rather than at module scope: core.tracing imports
+    # core.config, which imports nothing from here, but keeping the edge lazy
+    # means logging stays usable during early startup before settings exist.
+    from media_platform.core.tracing import add_trace_context
+
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
+            # Stamps trace_id/span_id when a span is active. This is the join
+            # between logs and traces: an error line names the trace it
+            # belongs to, so "this job failed" leads straight to the waterfall
+            # showing what it was doing. No-op when tracing is disabled.
+            add_trace_context,
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
             renderer,

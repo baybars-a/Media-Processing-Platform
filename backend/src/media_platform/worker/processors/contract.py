@@ -13,9 +13,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from media_platform.core.tracing import get_tracer
 from media_platform.models.enums import AssetKind
 from media_platform.storage import keys
 from media_platform.storage.object_storage import ObjectStorage
+
+_tracer = get_tracer(__name__)
 
 
 class ProcessingFailedError(Exception):
@@ -33,10 +36,18 @@ class ProcessorInput:
     _raw_path: Path | None = None
 
     def raw_file(self) -> Path:
-        """Download the original upload once, on first request."""
+        """Download the original upload once, on first request.
+
+        Traced separately from the processing itself: for a large upload this
+        transfer can dominate a stage, and "the video was slow to fetch" and
+        "ffmpeg was slow" call for completely different responses.
+        """
         if self._raw_path is None:
             dest = self.workdir / f"raw{Path(self.raw_key).suffix}"
-            self.storage.download_file(key=self.raw_key, dest=str(dest))
+            with _tracer.start_as_current_span("storage.download") as span:
+                span.set_attribute("media_platform.storage_key", self.raw_key)
+                self.storage.download_file(key=self.raw_key, dest=str(dest))
+                span.set_attribute("media_platform.size_bytes", dest.stat().st_size)
             self._raw_path = dest
         return self._raw_path
 

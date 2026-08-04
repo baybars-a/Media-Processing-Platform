@@ -15,6 +15,17 @@ dependencies = [
     "argon2-cffi>=23.1",
     "pyjwt>=2.8",
     "prometheus-client>=0.20",
+    # Distributed tracing. Shared by both deployables because a trace that
+    # stops at the queue boundary answers none of the questions worth asking:
+    # the API must inject context on publish and the worker must extract it on
+    # consume, or the two halves are unrelated traces.
+    # Exporting is opt-in at runtime (OTEL_EXPORTER_OTLP_ENDPOINT); with no
+    # endpoint configured the SDK is never installed and the cost is nil.
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.27",
+    "opentelemetry-instrumentation-celery>=0.48b0",
+    "opentelemetry-instrumentation-sqlalchemy>=0.48b0",
+    "opentelemetry-instrumentation-redis>=0.48b0",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +33,8 @@ dependencies = [
 api = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
+    # ASGI server spans; only the API serves HTTP, so the worker image skips it.
+    "opentelemetry-instrumentation-fastapi>=0.48b0",
 ]
 # faster-whisper: CTranslate2 backend — no PyTorch, int8 on CPU. This extra
 # is exactly why the worker image is separate from the API image (ADR-0001).
@@ -33,6 +46,7 @@ worker = [
 dev = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
+    "opentelemetry-instrumentation-fastapi>=0.48b0",
     "pytest>=8.2",
     "pytest-timeout>=2.3",
     "httpx>=0.27",
@@ -88,6 +102,14 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = ["celery.*", "botocore.*", "boto3.*", "testcontainers.*", "argon2.*", "faster_whisper.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The OpenTelemetry instrumentation packages ship partial annotations; their
+# constructors are untyped. Scoped to the instrumentation namespace so the
+# traced application code, and the fully-typed opentelemetry.trace API it
+# actually calls, stay under strict checking.
+module = ["media_platform.core.tracing"]
+disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
 # Celery task decorators defeat strict typing; keep the worker package

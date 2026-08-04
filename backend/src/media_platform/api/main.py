@@ -12,6 +12,7 @@ from media_platform.api import health, metrics, v1
 from media_platform.api.errors import register_error_handlers
 from media_platform.core.config import get_settings
 from media_platform.core.logging import configure_logging, get_logger
+from media_platform.core.tracing import configure_tracing, instrument_fastapi, shutdown_tracing
 from media_platform.schemas.common import ERROR_RESPONSES
 from media_platform.storage.object_storage import get_object_storage
 
@@ -22,10 +23,19 @@ logger = get_logger(__name__)
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(json_output=settings.log_json, level=logging.INFO)
+    # Before any database work: SQLAlchemy instrumentation patches engine
+    # creation, so an engine built first would never be traced. The engine is
+    # lazy, and nothing below touches it.
+    configure_tracing(service_name=f"{settings.app_name}-api")
     if settings.object_storage_create_bucket:
         get_object_storage().ensure_bucket()
     logger.info("api_started", environment=settings.environment)
-    yield
+    try:
+        yield
+    finally:
+        # Flush whatever is still batched; an unflushed queue loses exactly the
+        # spans from the shutdown being investigated.
+        shutdown_tracing()
 
 
 def create_app() -> FastAPI:
@@ -65,6 +75,10 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
+
+    # After the middleware stack so server spans wrap it, and before routers so
+    # every route is covered.
+    instrument_fastapi(app)
 
     register_error_handlers(app)
     app.include_router(health.router)

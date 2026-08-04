@@ -53,6 +53,11 @@ def infra() -> Iterator[dict[str, str]]:
             "WHISPER_MODEL_SIZE": "tiny",
             # No per-worker HTTP metrics server in tests (port collisions).
             "WORKER_METRICS_PORT": "0",
+            # The whole suite authenticates from one address, so the production
+            # limit would throttle the tests rather than the thing it guards.
+            # The limiter's policy is unit-tested; test_rate_limit_flow.py
+            # covers its Redis mechanics against a real server.
+            "AUTH_RATE_LIMIT_PER_MINUTE": "10000",
         }
         os.environ.update(env)
 
