@@ -1,10 +1,20 @@
-﻿# One Deployment per queue: the same worker image, scaled independently
+# One Deployment per queue: the same worker image, scaled independently
 # (ADR-0001). Probes hit the in-process metrics server (:9100) — cheap HTTP
 # instead of forking `celery inspect ping` on every probe tick.
 #
 # terminationGracePeriodSeconds 45: SIGTERM triggers Celery's warm shutdown
 # (finish in-flight tasks, stop consuming). If the kill arrives anyway,
 # acks_late + takeover (ADR-0002/0004) recovers the task on another pod.
+#
+# Security posture matches api.yaml: PSS "restricted" — capabilities dropped,
+# no privilege escalation, seccomp RuntimeDefault, read-only root filesystem.
+#
+# The read-only root makes scratch space explicit, which matters more here than
+# for the API: every media task downloads its source video into a
+# tempfile.TemporaryDirectory under /tmp. Left as unbounded node ephemeral
+# storage, one pathological job can fill the node's disk and get every pod
+# scheduled there evicted — a local failure escalating into a node-wide one.
+# The sizeLimits below bound the blast radius to the offending pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,10 +28,13 @@ spec:
     metadata:
       labels: {app: worker-media, tier: worker}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       terminationGracePeriodSeconds: 45
       initContainers:
         - name: wait-for-schema
@@ -31,9 +44,19 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: platform-scripts
               mountPath: /etc/platform
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
       containers:
         - name: worker
           image: media-platform/worker:dev
@@ -45,6 +68,11 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           readinessProbe:
             httpGet: {path: /, port: 9100}
             initialDelaySeconds: 10
@@ -53,6 +81,10 @@ spec:
             httpGet: {path: /, port: 9100}
             initialDelaySeconds: 30
             periodSeconds: 15
+          volumeMounts:
+            # Source video plus transcode output, for two concurrent tasks.
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests: {cpu: 250m, memory: 512Mi}
             limits: {memory: 1Gi}
@@ -63,6 +95,9 @@ spec:
             items:
               - key: wait_for_schema.py
                 path: wait_for_schema.py
+        - name: tmp
+          emptyDir:
+            sizeLimit: 8Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -79,10 +114,18 @@ spec:
     metadata:
       labels: {app: worker-transcription, tier: worker}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+        # The model-cache PVC is provisioned root-owned; fsGroup hands it to
+        # the app group so the non-root process can write Whisper's download.
+        # The image pre-owns the same path for the Compose named-volume case —
+        # two mechanisms because they cover two different mount sources.
+        fsGroup: 10001
       terminationGracePeriodSeconds: 45
       initContainers:
         - name: wait-for-schema
@@ -92,9 +135,19 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: platform-scripts
               mountPath: /etc/platform
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
       containers:
         - name: worker
           image: media-platform/worker:dev
@@ -107,6 +160,11 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           readinessProbe:
             httpGet: {path: /, port: 9100}
             initialDelaySeconds: 10
@@ -115,12 +173,14 @@ spec:
             httpGet: {path: /, port: 9100}
             initialDelaySeconds: 30
             periodSeconds: 15
-          resources:
-            requests: {cpu: 500m, memory: 1Gi}
-            limits: {memory: 2Gi}
           volumeMounts:
             - name: model-cache
               mountPath: /home/app/.cache
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {memory: 2Gi}
       volumes:
         - name: model-cache
           persistentVolumeClaim:
@@ -131,6 +191,10 @@ spec:
             items:
               - key: wait_for_schema.py
                 path: wait_for_schema.py
+        - name: tmp
+          emptyDir:
+            # Only the 16 kHz mono WAV plus the transcript JSON.
+            sizeLimit: 2Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -155,10 +219,13 @@ spec:
     metadata:
       labels: {app: worker-analysis, tier: worker}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       terminationGracePeriodSeconds: 45
       initContainers:
         - name: wait-for-schema
@@ -168,9 +235,19 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: platform-scripts
               mountPath: /etc/platform
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
       containers:
         - name: worker
           image: media-platform/worker:dev
@@ -182,6 +259,11 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           readinessProbe:
             httpGet: {path: /, port: 9100}
             initialDelaySeconds: 10
@@ -190,6 +272,9 @@ spec:
             httpGet: {path: /, port: 9100}
             initialDelaySeconds: 30
             periodSeconds: 15
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {memory: 512Mi}
@@ -200,6 +285,10 @@ spec:
             items:
               - key: wait_for_schema.py
                 path: wait_for_schema.py
+        - name: tmp
+          emptyDir:
+            # Transcript in, captions and highlights out: all small text.
+            sizeLimit: 256Mi
 ---
 # Exactly one beat: it produces schedule ticks, never consumes. No probes on
 # purpose — its failure mode is "process exits", which the restart policy
@@ -219,10 +308,13 @@ spec:
     metadata:
       labels: {app: beat}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: wait-for-schema
           image: media-platform/worker:dev
@@ -231,9 +323,19 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: platform-scripts
               mountPath: /etc/platform
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
       containers:
         - name: beat
           image: media-platform/worker:dev
@@ -242,6 +344,17 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            # beat's schedule file (--schedule=/tmp/celerybeat-schedule).
+            # Intentionally ephemeral: losing it re-runs a sweep at most one
+            # interval early, and both sweeps are idempotent.
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests: {cpu: 50m, memory: 128Mi}
             limits: {memory: 256Mi}
@@ -252,3 +365,6 @@ spec:
             items:
               - key: wait_for_schema.py
                 path: wait_for_schema.py
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

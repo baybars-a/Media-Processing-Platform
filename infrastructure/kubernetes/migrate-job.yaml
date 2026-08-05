@@ -14,6 +14,13 @@ spec:
       labels: {app: db-migrate}
     spec:
       restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: migrate
           image: media-platform/api:dev
@@ -22,6 +29,18 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {memory: 256Mi}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

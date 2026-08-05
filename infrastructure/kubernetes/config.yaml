@@ -18,6 +18,21 @@ data:
   # longest legitimate task.
   CELERY_VISIBILITY_TIMEOUT_SECONDS: "60"
   WORKER_METRICS_PORT: "9100"
+  # How many X-Forwarded-For hops to believe when attributing a request to a
+  # caller for rate limiting. 0 matches the documented kind path, where traffic
+  # arrives through the api-public NodePort with no proxy in between — and the
+  # header is client-controlled, so believing it there would let one caller
+  # forge an identity per request. Set this to 1 when routing through the
+  # Ingress instead, or every caller is attributed to the ingress controller
+  # and shares a single bucket.
+  TRUSTED_PROXY_COUNT: "0"
+  # Distributed tracing is off here because this repo ships no collector
+  # manifest, and pointing the exporter at an address nothing answers produces
+  # a background retry loop and error logs for no traces. Enable by installing
+  # a collector (Jaeger, Tempo, or the OTel Collector) and setting this to its
+  # OTLP/gRPC endpoint, e.g. "http://jaeger-collector.observability:4317".
+  # docker-compose.yml runs the all-in-one and has it enabled by default.
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
   # Mounted into every app pod's initContainer: gate on the schema existing
   # (the db-migrate Job owns migrations; replicas must not race it).
   wait_for_schema.py: |

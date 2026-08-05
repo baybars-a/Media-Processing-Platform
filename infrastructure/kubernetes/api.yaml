@@ -1,4 +1,10 @@
-﻿apiVersion: apps/v1
+# Security posture: this workload satisfies the Pod Security Standards
+# "restricted" profile. Pod-level runAsNonRoot alone does not — the kubelet
+# also needs each container to drop capabilities, refuse privilege escalation,
+# and run with a seccomp profile, and none of that is inherited from the
+# securityContext above it. The root filesystem is read-only, so every path the
+# process writes is an explicit, bounded volume rather than an implicit one.
+apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: api
@@ -11,10 +17,15 @@ spec:
     metadata:
       labels: {app: api}
     spec:
+      # The API never calls the Kubernetes API, so mounting a token only
+      # provides an attacker with credentials.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         # Gate on the schema, not just DB connectivity: the db-migrate Job
         # owns migrations; this waits until it has finished at least once.
@@ -25,16 +36,19 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: platform-scripts
               mountPath: /etc/platform
-      volumes:
-        - name: platform-scripts
-          configMap:
-            name: backend-config
-            items:
-              - key: wait_for_schema.py
-                path: wait_for_schema.py
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
       containers:
         - name: api
           image: media-platform/api:dev
@@ -44,19 +58,63 @@ spec:
           envFrom:
             - configMapRef: {name: backend-config}
             - secretRef: {name: backend-secrets}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
           # Liveness = process is up (no dependency checks: a dead Redis must
           # not restart healthy pods). Readiness = dependencies reachable,
           # gates traffic. Designed for exactly this in Milestone 2.
+          #
+          # Both handlers are bounded by the client deadlines in core/config —
+          # without those, a probe against a partitioned dependency never
+          # returns and permanently consumes a thread from the shared pool that
+          # every sync route also draws from.
           livenessProbe:
             httpGet: {path: /healthz, port: 8000}
             initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
           readinessProbe:
             httpGet: {path: /readyz, port: 8000}
             periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          # Memory is capped because exceeding it is a correctness failure the
+          # kernel must stop. CPU deliberately is not: a CPU limit throttles
+          # rather than kills, so it turns a busy pod into a slow one and adds
+          # tail latency for no isolation benefit that requests do not already
+          # provide.
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {memory: 512Mi}
+      volumes:
+        - name: platform-scripts
+          configMap:
+            name: backend-config
+            items:
+              - key: wait_for_schema.py
+                path: wait_for_schema.py
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# Keeps a voluntary disruption (node drain, cluster upgrade) from taking the
+# whole API down at once. Without this, `kubectl drain` on a small cluster can
+# evict both replicas simultaneously — the outage is self-inflicted and
+# entirely avoidable.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  namespace: media-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: api}
 ---
 apiVersion: v1
 kind: Service
@@ -71,7 +129,8 @@ spec:
       port: 8000
 ---
 # NodePort for local kind access (mapped to localhost:28080); real clusters
-# use the Ingress below instead.
+# use the Ingress instead, which publishes an allowlist of public paths and
+# deliberately does not expose /metrics.
 apiVersion: v1
 kind: Service
 metadata:

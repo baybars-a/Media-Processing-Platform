@@ -1,6 +1,17 @@
 # For real clusters with an ingress controller (nginx shown). Local kind
 # verification uses the api-public NodePort instead — installing a controller
 # just to reach one service locally is ceremony without payoff.
+#
+# The ingress publishes an ALLOWLIST of paths, not `/`. Routing `/` exposed
+# /metrics to the internet, and platform_jobs / platform_videos / platform_tasks
+# publish business volume to anyone who asks. Prometheus does not need that
+# exposure: it scrapes the in-cluster `api` Service directly
+# (infrastructure/prometheus/prometheus.yml targets api:8000), so the metrics
+# endpoint stays reachable exactly where it should be and nowhere else.
+#
+# Default-deny is the point. A path added to the API is not public until it is
+# named here, which is the opposite of the failure mode where a new internal
+# endpoint is public the moment it is written.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -14,8 +25,37 @@ spec:
     - host: media-platform.local
       http:
         paths:
-          - path: /
+          - path: /v1
             pathType: Prefix
+            backend:
+              service:
+                name: api
+                port: {number: 8000}
+          # Liveness only. /readyz stays internal: it enumerates which
+          # dependencies are down, which is a reconnaissance gift and is of no
+          # use to a browser.
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: api
+                port: {number: 8000}
+          # The generated API reference. Drop these three paths for a private
+          # deployment; they describe every route to anyone who looks.
+          - path: /docs
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port: {number: 8000}
+          - path: /redoc
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port: {number: 8000}
+          - path: /openapi.json
+            pathType: Exact
             backend:
               service:
                 name: api
