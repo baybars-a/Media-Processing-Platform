@@ -15,6 +15,8 @@
 | Heuristic highlights | Trained model | Transparent, testable, swappable behind the processor contract; ML without a measured need is resume-driven development |
 | Threads worker pool | Prefork + multiprocess metrics | Heavy work is ffmpeg subprocesses and GIL-releasing native code; prefork hid Prometheus counters for no workload benefit |
 | Static-export frontend | SSR | The dashboard is a pure API client; a Node server would be operational surface with zero benefit |
+| OpenTelemetry, context in message headers | Correlation id in task args | An id answers "which logs go together" but not "where did the time go"; headers keep telemetry out of the domain contract and out of rows the sweep re-dispatches from (ADR-0007) |
+| Tracing sampled at 100% by default | 1-in-N sampling | The unit of interest is a job — rare, expensive, heavy-tailed. Sampling discards precisely the slow outliers a trace exists to explain |
 | Cooperative cancellation | Preempting ffmpeg | Running work finishes but unblocks nothing; killing processes mid-write buys little and complicates the worker |
 
 ## Bugs found by running the system (not by tests)
@@ -35,9 +37,43 @@ Each of these became a permanent fixture (test, sweep, or design rule):
    minutes; healed by the new consistency-repair sweep, not a manual UPDATE.
 6. **runAsNonRoot vs named users** (M7): the kubelet can't verify `USER app`;
    images pin numeric UID 10001.
+7. **Unbounded connect blocked the whole API** (hardening pass): `pytest
+   tests/unit` hung forever on a clean machine. The engine was built without
+   `connect_timeout` and the Redis clients set only `socket_connect_timeout`,
+   so neither bounded the case where a host accepts the route but never answers
+   — a partition, as opposed to a refused connection. The blast radius was much
+   larger than the test: every route is synchronous `def`, so all of them share
+   Starlette's threadpool, and each `/readyz` probe (every 5s) or `/metrics`
+   scrape (every 10s) against a partitioned dependency consumed one thread
+   *permanently*. Roughly 40 probes — about three minutes — and the pod serves
+   nothing at all, including `/healthz`, so liveness then restarts it: a
+   dependency partition escalated into a crash loop. Fix: an explicit deadline
+   on every outbound call, `SET LOCAL statement_timeout` for probe queries, and
+   a unit suite with no network in its failure modes (it now runs in ~1.7s).
+8. **Validation without reclamation** (hardening pass): nothing in the system
+   ever called `delete_object`. A presigned PUT is not signed over content
+   length, so a client could declare 1 KiB and upload 50 GiB; `complete`
+   correctly rejected the mismatch and left the bytes in the bucket forever.
+   The expiry sweep had the same shape — it soft-deleted the row and orphaned
+   the object. Fix: reclaim on rejection, and reclaim in the sweep *before*
+   marking the row, so a crash between the two retries instead of leaking.
+9. **Authorization implemented three times** (hardening pass): videos checked
+   owner *and* soft-deletion, jobs and assets checked owner only. Asset
+   downloads therefore kept minting presigned URLs for videos their owner had
+   deleted. Duplicated access rules don't drift in lockstep — they drift into
+   holes. Fix: one implementation in `services/access.py`.
 
 ## Future work (known, scoped, deliberately deferred)
 
+- **`DELETE /v1/videos/{id}`**: user-initiated deletion. The design follows the
+  expiry sweep's ordering (reject while a job is active with 409, reclaim the
+  raw object and every asset, then stamp `deleted_at`), and the read path is
+  already correct — `services/access.py` treats a soft-deleted video as absent
+  everywhere, including asset downloads. What is missing is the reclamation
+  sweep for rows whose object deletion fails partway, which is what makes the
+  endpoint safe to expose rather than merely present. Deferred rather than
+  half-built: an endpoint that destroys user data is the wrong place to ship
+  something only unit-tested.
 - **Clip generation**: highlights.json already carries timestamps; an ffmpeg
   task cutting actual clips is one more processor behind the same contract.
 - **ML highlight scoring** replacing heuristics — after measuring the

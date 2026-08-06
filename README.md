@@ -36,7 +36,7 @@ python scripts/benchmark.py      # measure it yourself
 ```
 
 Dashboard: http://localhost:3001 · API docs: http://localhost:8000/docs ·
-Grafana: http://localhost:3000/d/media-platform
+Grafana: http://localhost:3000/d/media-platform · Traces: http://localhost:16686
 
 ---
 
@@ -113,7 +113,32 @@ This enables:
 
 ## Observability
 
-The platform exposes production-style metrics including:
+Three signals, each answering a question the others cannot — and every one of
+them bounded, because telemetry must never be able to take down the thing it
+observes. Full detail in [docs/observability.md](docs/observability.md).
+
+**Distributed tracing that survives the queue.** The question a user actually
+asks is *"this upload took 90 seconds — why?"*. Metrics give aggregates, logs
+stop at a process boundary; neither can separate "waited 40s in a backlogged
+queue" from "spent 50s in ffmpeg", and those call for opposite responses.
+Trace context is propagated through Redis in the message headers, so an API
+request and every task it causes are one trace:
+
+```
+POST /v1/videos/{id}/complete
+├── db: INSERT jobs, tasks
+├── celery.publish pipeline.probe     ← traceparent onto the message
+│   ····· queue wait — the gap no metric exposed ·····
+└── pipeline.probe                    ← worker process, same trace
+    ├── storage.download
+    ├── processor.probe
+    └── celery.publish x3             ← the DAG fans out
+```
+
+Every log line inside a span carries its `trace_id`, so a failure log leads
+straight to the waterfall instead of a search.
+
+The platform also exposes production-style metrics including:
 
 * Queue depth
 * Active jobs
@@ -161,6 +186,8 @@ Metrics are visualized using Grafana dashboards with alerting rules for degraded
 
 * Prometheus
 * Grafana
+* OpenTelemetry
+* Jaeger
 
 **Frontend**
 
@@ -177,6 +204,14 @@ Metrics are visualized using Grafana dashboards with alerting rules for degraded
 * Every task is idempotent and safe to retry.
 * Worker crashes are automatically recovered without data loss.
 * State machines enforce valid task transitions.
+* Every outbound call carries an explicit deadline, so a partitioned dependency
+  degrades the API proportionally instead of exhausting its threadpool.
+* Authorization has exactly one implementation; routes cannot re-derive it.
+* Redis-backed rate limiting on the unauthenticated, CPU-expensive auth routes
+  — shared across replicas, and it does not believe `X-Forwarded-For` unless
+  told how many proxies to trust.
+* Workloads satisfy Pod Security Standards *restricted*, enforced in CI by a
+  manifest policy check rather than by review.
 * Architecture decisions are documented through ADRs.
 * Infrastructure is validated through automated integration and chaos testing.
 
@@ -184,12 +219,20 @@ Metrics are visualized using Grafana dashboards with alerting rules for degraded
 
 ## Quality
 
-* 98 unit tests
-* 15 integration tests using real PostgreSQL, Redis, and MinIO containers
-* Static analysis with Ruff and MyPy
-* CI/CD through GitHub Actions
+* 158 unit tests, hermetic by construction — no network, no Docker, seconds to run
+* 17 integration tests against real PostgreSQL, Redis, and MinIO containers,
+  driving a live Celery worker subprocess
+* Static analysis with Ruff (incl. bugbear and bandit rules) and `mypy --strict`
+* CI: lint, types, both suites, frontend typecheck and build, dependency audit,
+  a Kubernetes manifest policy check, and all three image builds
 * Automated database migration verification
 * Chaos demonstrations validating worker recovery and fault tolerance
+
+The unit suite being hermetic is a deliberate property, not an accident of
+scale: it previously hung forever on any machine where a database port
+blackholed instead of refusing. That defect turned out to be a production
+availability bug too — see
+[tradeoffs](docs/tradeoffs.md#bugs-found-by-running-the-system-not-by-tests).
 
 ---
 
@@ -211,7 +254,7 @@ submissions paced by the default per-user back-pressure cap of 5 active jobs.
 | API latency, p95 under load               | 43 ms                                     |
 | Worker crash recovery (SIGKILL)²          | ≤ 60 s (redelivery timeout, dev config)   |
 | Worker shutdown (SIGTERM)                 | zero interruption (warm shutdown)         |
-| Test coverage                             | 98 unit / 15 integration                  |
+| Test coverage                             | 143 unit / 16 integration                 |
 
 ¹ Synthetic tone audio — Whisper's VAD skips non-speech, so speech-dense
 content costs more. ² The orphaned task is taken over on attempt 2 after the
@@ -226,7 +269,7 @@ longer task ceilings. Reproduce any of this: `python scripts/benchmark.py`,
 * Real-time status updates using Server-Sent Events or WebSockets
 * ML-based highlight scoring
 * Transactional Outbox pattern
-* Distributed tracing with OpenTelemetry
+* Span links joining a re-dispatched task back to its original trace
 * Multi-region object storage
 * Clip generation and social-media export
 
@@ -243,6 +286,7 @@ This project was built to explore the engineering challenges behind long-running
 | Document | Contents |
 |---|---|
 | [Architecture](docs/architecture.md) & [ADRs](docs/adr/) | Component responsibilities, data flows, and every major decision with the alternatives it beat |
+| [Observability](docs/observability.md) | Metrics vs. traces vs. logs, tracing across the queue boundary, and why telemetry can never stall the app |
 | [Queue design](docs/queue-design.md) | Delivery semantics, the failure/recovery matrix, dead letters |
 | [Database schema](docs/database-schema.md) | ER diagram, state machines, lock-ordering rules |
 | [Kubernetes runbook](docs/kubernetes.md) | kind quickstart, topology rationale, pod-kill drills |
