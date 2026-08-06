@@ -1,0 +1,14 @@
+# node_modules is reinstalled from package-lock.json inside the builder stage;
+# shipping the host's copy is both slower and wrong (native modules are built
+# for the host platform, not the image's).
+node_modules/
+.next/
+out/
+
+.env
+.env.*
+!.env.example
+
+.git/
+.gitignore
+README.md

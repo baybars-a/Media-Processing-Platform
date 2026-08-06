@@ -1,0 +1,24 @@
+# Everything sent here is uploaded to the Docker daemon on every build and
+# participates in layer-cache invalidation. The local virtualenv alone is
+# hundreds of megabytes of files the image rebuilds from uv.lock anyway, and
+# touching any of them busts the cache for no reason.
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Never bake local configuration or secrets into an image.
+.env
+.env.*
+!.env.example
+
+# Tests run in CI against the source tree, not inside the runtime image.
+tests/
+
+.git/
+.gitignore
+README.md

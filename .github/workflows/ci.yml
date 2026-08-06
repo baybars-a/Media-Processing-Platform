@@ -5,6 +5,18 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege. The default GITHUB_TOKEN is broadly scoped; nothing in this
+# workflow writes to the repository, so nothing here should be able to.
+permissions:
+  contents: read
+
+# A push that supersedes an in-flight run cancels it. Without this, pushing
+# three times to a PR runs three full matrices and the first two answer a
+# question nobody is asking any more.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     working-directory: backend
@@ -17,6 +29,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          enable-cache: true
       - name: Install
         run: uv sync --frozen --all-extras
       - name: Ruff lint
@@ -33,10 +46,14 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          enable-cache: true
       - name: Install
         run: uv sync --frozen --all-extras
+      # No Docker, no network: the unit suite must stay hermetic. It once hung
+      # forever here because a "unit" test dialled a real database.
       - name: Unit tests
         run: uv run pytest tests/unit -q
+        timeout-minutes: 5
 
   integration-tests:
     runs-on: ubuntu-latest # Docker is available; testcontainers uses it
@@ -47,18 +64,101 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          enable-cache: true
       - name: Install
         run: uv sync --frozen --all-extras
       - name: Integration tests
         run: uv run pytest tests/integration -m integration -q
+        timeout-minutes: 20
+
+  # The dashboard is real TypeScript that was previously never compiled by CI:
+  # a type error or a broken build could reach main unnoticed because only the
+  # api and worker images were built.
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+
+  # Security posture in the manifests is easy to add once and lose quietly in a
+  # copy-pasted Deployment. This asserts it on every change.
+  manifests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      # --with rather than a project dependency: this check is CI tooling, not
+      # something the API or worker images should carry.
+      - name: Kubernetes manifest policy
+        run: uv run --with pyyaml python scripts/check_manifests.py
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install
+        run: uv sync --frozen --all-extras
+      # Advisory, not blocking: a CVE published against a transitive dependency
+      # should open the conversation, not stop an unrelated PR from merging.
+      # Blocking builds on third-party disclosure timing teaches people to
+      # ignore the job.
+      - name: Audit Python dependencies
+        continue-on-error: true
+        run: uv run --with pip-audit pip-audit --strict
+      - name: Audit npm dependencies
+        continue-on-error: true
+        working-directory: frontend
+        run: npm audit --audit-level=high
 
   docker-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
       - name: Build API image
-        run: docker build -f infrastructure/docker/api.Dockerfile backend
-        working-directory: .
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: infrastructure/docker/api.Dockerfile
+          push: false
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
       - name: Build worker image
-        run: docker build -f infrastructure/docker/worker.Dockerfile backend
-        working-directory: .
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: infrastructure/docker/worker.Dockerfile
+          push: false
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,scope=worker,mode=max
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: infrastructure/docker/frontend.Dockerfile
+          push: false
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
