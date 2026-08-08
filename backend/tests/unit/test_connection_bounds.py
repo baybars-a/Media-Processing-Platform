@@ -1,11 +1,12 @@
 """Every outbound connection carries a deadline.
 
 Regression cover for a real outage-shaped defect: the engine was built without
-`connect_timeout` and the Redis clients set only `socket_connect_timeout`. Both
-bound nothing when a dependency's host accepts the route but never answers —
-the shape of a network partition, as opposed to a refused connection. Because
-every API route is sync `def`, each such call permanently consumed one thread
-from the shared AnyIO pool; readiness probes alone exhausted it.
+`connect_timeout`, the Redis clients set only `socket_connect_timeout`, and the
+S3 client set neither. All three bound nothing when a dependency's host accepts
+the route but never answers — the shape of a network partition, as opposed to a
+refused connection. Because every API route is sync `def`, each such call
+permanently consumed one thread from the shared AnyIO pool; readiness probes
+alone exhausted it.
 
 These assertions are deliberately about configuration rather than behaviour:
 reproducing a blackholed socket in a unit test would reintroduce exactly the
@@ -17,6 +18,7 @@ import pytest
 from media_platform.core.config import Settings, get_settings
 from media_platform.core.redis_client import get_redis
 from media_platform.db.session import _connect_args
+from media_platform.storage.object_storage import get_object_storage
 
 
 def _settings(url: str) -> Settings:
@@ -45,3 +47,32 @@ def test_redis_client_bounds_both_connect_and_read(
         assert kwargs["socket_timeout"] == get_settings().redis_operation_timeout_seconds
     finally:
         get_redis.cache_clear()
+
+
+def test_object_storage_client_bounds_connect_read_and_retries(
+    settings_override: pytest.MonkeyPatch,
+) -> None:
+    """botocore's defaults are 60s connect and 60s read across 5 attempts, so
+    an unconfigured client can block a caller for roughly ten minutes. `head()`
+    is on the upload-completion path and `ping()` runs on every readiness
+    probe."""
+    get_object_storage.cache_clear()
+    try:
+        settings = get_settings()
+        config = get_object_storage()._internal.meta.config
+        assert config.connect_timeout == settings.object_storage_connect_timeout_seconds
+        assert config.read_timeout == settings.object_storage_read_timeout_seconds
+        # botocore resolves the "max_attempts" retry count to total calls by
+        # adding one; asserting the resolved value keeps that off-by-one honest.
+        assert config.retries["total_max_attempts"] == settings.object_storage_max_retries + 1
+        # "standard" honours the deadlines per attempt; "legacy" does not.
+        assert config.retries["mode"] == "standard"
+    finally:
+        get_object_storage.cache_clear()
+
+
+def test_object_storage_read_deadline_allows_large_transfers() -> None:
+    """The same client streams multi-gigabyte transcode inputs, so the read
+    deadline must not be as tight as the one guarding a Redis round trip."""
+    settings = get_settings()
+    assert settings.object_storage_read_timeout_seconds > settings.redis_operation_timeout_seconds

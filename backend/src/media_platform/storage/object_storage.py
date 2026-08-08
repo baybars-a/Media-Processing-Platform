@@ -37,8 +37,26 @@ def _client(endpoint: str, settings: Settings) -> Any:
         endpoint_url=endpoint,
         aws_access_key_id=settings.object_storage_access_key,
         aws_secret_access_key=settings.object_storage_secret_key,
-        # Path-style addressing: MinIO has no wildcard-DNS bucket hosts.
-        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        config=Config(
+            # Path-style addressing: MinIO has no wildcard-DNS bucket hosts.
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            # botocore's defaults are 60s connect and 60s read with 5 attempts,
+            # so a blackholed endpoint can block a caller for ~10 minutes. head()
+            # is on the upload-completion request path and ping() runs on every
+            # readiness probe; both are sync `def`, so that wait is a thread out
+            # of the shared pool rather than one slow response.
+            connect_timeout=settings.object_storage_connect_timeout_seconds,
+            read_timeout=settings.object_storage_read_timeout_seconds,
+            # botocore's "max_attempts" key counts RETRIES, not total calls: it
+            # resolves internally to total_max_attempts = value + 1. "standard"
+            # honours the deadlines above on each attempt; the legacy mode
+            # retries more aggressively and multiplies the worst case.
+            retries={
+                "max_attempts": settings.object_storage_max_retries,
+                "mode": "standard",
+            },
+        ),
         region_name="us-east-1",
     )
 

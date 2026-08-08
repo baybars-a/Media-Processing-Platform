@@ -38,6 +38,16 @@ class Settings(BaseSettings):
     database_probe_timeout_ms: int = 2000
     redis_connect_timeout_seconds: float = 2.0
     redis_operation_timeout_seconds: float = 2.0
+    # Object storage gets a longer read deadline than the others: the same
+    # client streams multi-gigabyte transcode inputs and outputs, so a 2s read
+    # timeout would abort legitimate transfers. The connect deadline stays
+    # short, because establishing a connection is fast or broken.
+    object_storage_connect_timeout_seconds: float = 3.0
+    object_storage_read_timeout_seconds: float = 60.0
+    # Retries, not total attempts: 2 here means at most 3 calls. Bounds the
+    # worst case at roughly 3 x (connect + read) rather than botocore's default
+    # of five attempts, which is where the ~10 minute stall came from.
+    object_storage_max_retries: int = 2
 
     # Internal endpoint: reachable from api/worker containers.
     # Public endpoint: reachable from the user's browser; presigned URLs are
