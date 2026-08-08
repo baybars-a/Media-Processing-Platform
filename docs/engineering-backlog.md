@@ -67,6 +67,14 @@ normal operation.
 
 #### C2 — The object-storage client has no timeouts, contradicting the project's own deadline rule
 
+> **Resolved** in `71da9de`. Shipped values differ from the proposal below:
+> connect 3.0s, read 60.0s, and `object_storage_max_retries` = 2 (retries, not
+> total attempts — botocore's `max_attempts` key resolves to
+> `total_max_attempts = value + 1`). The read deadline was set looser than the
+> proposed 30s because the same client streams multi-gigabyte transcode media;
+> the separate tighter-timeout client for `ping()`/`head()` was **not** built,
+> so a readiness probe still inherits the 60s read deadline. That remains open.
+
 - **Description:** [`object_storage._client`](../backend/src/media_platform/storage/object_storage.py#L34-L43) builds
   botocore `Config` with only `signature_version` and `addressing_style`. There
   is no `connect_timeout`, no `read_timeout`, and no `retries` cap. Meanwhile
@@ -320,8 +328,10 @@ corrupt data in normal operation.
   and the ingress is asynchronous and typically lags by hundreds of milliseconds
   to seconds. uvicorn begins refusing connections immediately, so in-flight and
   newly-routed requests fail. Every rolling deploy and every HPA scale-down
-  produces a burst of 502s. The project's `README` claims "zero-loss rolling
-  deploys"; that claim is verified for workers and unverified for the API.
+  produces a burst of 502s. [`docs/kubernetes.md`](kubernetes.md) documents the
+  graceful SIGTERM path for the workers and describes rolling deploys as the
+  graceful path generally; that is accurate for the workers and does not hold
+  for the API.
 - **Why professionals care:** This is the single most common Kubernetes
   availability bug, and it is invisible in any test that does not deploy under
   load. Its absence next to a correctly configured worker Deployment reads as
