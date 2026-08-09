@@ -31,9 +31,11 @@ data/
 # ...except the small committed test fixture
 !backend/tests/fixtures/sample.mp4
 
-# IDE / OS
+# IDE / OS / assistant tooling
 .idea/
 .vscode/
+.claude/
+CLAUDE.md
 *.code-workspace
 *.swp
 .DS_Store
