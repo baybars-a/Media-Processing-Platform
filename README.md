@@ -219,7 +219,7 @@ Metrics are visualized using Grafana dashboards with alerting rules for degraded
 
 ## Quality
 
-* 158 unit tests, hermetic by construction — no network, no Docker, seconds to run
+* 160 unit tests, hermetic by construction — no network, no Docker, seconds to run
 * 17 integration tests against real PostgreSQL, Redis, and MinIO containers,
   driving a live Celery worker subprocess
 * Static analysis with Ruff (incl. bugbear and bandit rules) and `mypy --strict`
@@ -240,27 +240,40 @@ availability bug too — see
 
 Measured with `scripts/benchmark.py`: 10 concurrent 60-second 720p videos
 (14.5 MiB each) through the full 7-stage pipeline on a developer laptop
-running the default Compose stack (3 worker pools, 5 worker threads total),
-submissions paced by the default per-user back-pressure cap of 5 active jobs.
+running the default Compose stack (3 worker pools, 5 worker threads total,
+tracing enabled), submissions paced by the default per-user back-pressure cap
+of 5 active jobs.
 
-| Metric                                   | Result                                    |
-| ---------------------------------------- | ----------------------------------------- |
-| Jobs succeeded                            | 10/10                                     |
-| Sustained throughput                      | 14.8 jobs/min (~15 min of video per min)  |
-| End-to-end pipeline per video (avg / p95) | 14.7 s / 19.5 s                           |
-| Upload throughput (presigned PUT)         | 42 MiB/s                                  |
-| Slowest stage: transcode (avg)            | 4.3 s                                     |
-| Transcription (avg)¹                      | 0.6 s                                     |
-| API latency, p95 under load               | 43 ms                                     |
-| Worker crash recovery (SIGKILL)²          | ≤ 60 s (redelivery timeout, dev config)   |
-| Worker shutdown (SIGTERM)                 | zero interruption (warm shutdown)         |
-| Test coverage                             | 143 unit / 16 integration                 |
+| Metric                                    | Result                                   |
+| ----------------------------------------- | ---------------------------------------- |
+| Jobs succeeded                             | 10/10                                    |
+| Sustained throughput                       | 11.9 jobs/min (~12 min of video per min) |
+| End-to-end pipeline per video (avg / p95)  | 18.6 s / 27.0 s                          |
+| Queue wait (dispatch → worker pickup, avg) | 4.5 s                                    |
+| Upload throughput (presigned PUT)³         | 28 MiB/s                                 |
+| Slowest stage: transcode (avg)             | 5.4 s                                    |
+| Transcription (avg)¹                       | 0.8 s                                    |
+| API latency, p95 under load⁴               | 49 ms                                    |
+| Worker crash recovery (SIGKILL)²           | ≤ 60 s (redelivery timeout, dev config)  |
+| Worker shutdown (SIGTERM)                  | zero interruption (warm shutdown)        |
+| Test coverage                              | 160 unit / 17 integration                |
+
+Numbers are from a single representative run on a warm stack, and the slower
+of two consecutive runs was taken wherever they differed. Throughput varied
+between 11.9 and 13.0 jobs/min across runs on the same machine; treat these as
+the shape of the system, not a spec sheet.
 
 ¹ Synthetic tone audio — Whisper's VAD skips non-speech, so speech-dense
 content costs more. ² The orphaned task is taken over on attempt 2 after the
 Redis visibility timeout; production configs trade recovery latency for
-longer task ceilings. Reproduce any of this: `python scripts/benchmark.py`,
-`python scripts/chaos_demo.py`.
+longer task ceilings. ³ Host → MinIO through Docker Desktop's network stack;
+the noisiest metric here, observed between 28 and 40 MiB/s. ⁴ From the
+platform's own `http_request_duration_seconds` histogram via Prometheus, not
+from `benchmark.py` — that script measures the pipeline, not the API.
+
+Reproduce: `python scripts/smoke.py` to warm the stack, then
+`python scripts/benchmark.py`; `python scripts/chaos_demo.py` for the
+crash-recovery row.
 
 ---
 

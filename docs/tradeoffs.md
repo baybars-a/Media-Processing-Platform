@@ -49,7 +49,7 @@ Each of these became a permanent fixture (test, sweep, or design rule):
    nothing at all, including `/healthz`, so liveness then restarts it: a
    dependency partition escalated into a crash loop. Fix: an explicit deadline
    on every outbound call, `SET LOCAL statement_timeout` for probe queries, and
-   a unit suite with no network in its failure modes (it now runs in ~1.7s).
+   a unit suite with no network in its failure modes (160 tests, ~2s warm).
 8. **Validation without reclamation** (hardening pass): nothing in the system
    ever called `delete_object`. A presigned PUT is not signed over content
    length, so a client could declare 1 KiB and upload 50 GiB; `complete`
